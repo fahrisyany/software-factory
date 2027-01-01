@@ -9,6 +9,18 @@ A starter template for building an app with AI workers in a loop:
 `factory.py` is a plain script, so time limits, retries and checks always apply. AI is used
 for planning (you and Hermes) and for writing code (one fresh Claude Code worker per task).
 
+## Requirements
+- **[Claude Code](https://code.claude.com/docs)**, signed in, with access to Sonnet. The `standard` and
+  `strict` budgets also use Opus. Tested with version 2.1.358.
+- **Python 3.9 or newer.** No extra Python packages.
+- **git**, with your name and email set, and **bash**.
+- **Your app's own tools**, such as Node for a web app.
+- **Optional:** [Hermes Agent](https://github.com/NousResearch/hermes-agent), or another agent, to help you plan.
+
+Tested only on macOS. Linux should work. Windows needs WSL, because the script uses Unix features.
+
+    git clone https://github.com/fahrisyany/software-factory.git ~/software-factory
+
 ## Start a project
 
     ~/software-factory/new-project.sh ~/my-app
@@ -125,3 +137,6 @@ Parallel workers (stage 4). Add them when these stages work well.
 `python3 tests/test_factory.py` uses fake workers, so it costs no Claude usage.
 
 Projects get their own copy of the factory. Changes here don't reach projects you already made.
+
+## License
+[MIT](LICENSE)

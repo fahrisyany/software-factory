@@ -10,9 +10,9 @@ For Hermes, or any agent that runs the factory with the user. `factory.py` start
 workers, keeps time, retries and merges. You plan, and explain results. You don't write code.
 
 1. Agree with the user on what to build and which budget to use: lean, standard or strict.
-   Lean uses Sonnet only, up to $3 a day. Standard uses Opus for retries and the final review,
-   up to $10. Strict has Opus review every task and adds a security review, up to $20. Recommend
-   strict for logins, payments or personal data. Without `setup`, set `budget` in
+   Lean uses Sonnet only. Standard uses Opus for retries and the final review. Strict has Opus
+   review every task and adds a security review. Each one's daily cap is `usd_per_day` in
+   `factory/config.json`. Recommend strict for logins, payments or personal data. Without `setup`, set `budget` in
    `factory/config.json`, and fill in `AGENTS.md` and the checks in `factory/check.sh`: types, lint,
    tests, build and known security problems in packages. Task 001 sets these up. Show the user the
    checks too, because they decide what gets merged.
@@ -24,7 +24,7 @@ workers, keeps time, retries and merges. You plan, and explain results. You don'
 4. Run the rest: `python3 factory/factory.py run`. It can take a long time; wait for it.
 5. If a task needs the user, run `python3 factory/factory.py status`, read the log, and explain
    the cause in plain words. Usually the task needs to be clearer or smaller. Propose the
-   new wording, and after approval commit it and run that task again.
+   new wording and STOP. After approval, commit it and run that task again.
    If a worker has a question, show it to the user word for word with its options. The answer is
    theirs, so STOP until they reply. Then pass on their exact words, which also continues the build:
    `python3 factory/factory.py answer "<their reply>"`.
@@ -32,7 +32,7 @@ workers, keeps time, retries and merges. You plan, and explain results. You don'
    and start the factory again only once it is solved.
 6. When every task is done, run `python3 factory/factory.py final-review` once. If it is FAIL,
    propose a small new task for each problem that must be fixed, and STOP until the user approves.
-7. Show the user the review, the `status` table and how to try the app. They decide whether it
+7. Show the user the review, the `status` table and how to try the app, and STOP. They decide whether it
    is accepted. Suggest a new session for the next batch of tasks: your own usage is not in the
    factory's cap, and a long conversation costs more with every message.
 

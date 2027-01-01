@@ -7,7 +7,7 @@
   factory-space agent <role>   start one role in this terminal (the tabs use this)
 
 Running it again shows the open factory and restarts any worker that stopped.
-Models and permissions are in team.json, instructions are in roles/.
+Models and permissions are in team.json, instructions are in roles/ and worker-rules.md.
 """
 import argparse, json, os, subprocess, sys, time
 from pathlib import Path
@@ -182,15 +182,19 @@ def clear(role):
 def agent(role):
     member = TEAM[role]
     env = dict(os.environ, BASH_DEFAULT_TIMEOUT_MS="600000", BASH_MAX_TIMEOUT_MS="600000")
-    wanted = Path(".nvmrc")
-    if wanted.exists():
-        version = wanted.read_text().strip().lstrip("v")
-        node = Path.home() / ".nvm/versions/node" / f"v{version}" / "bin"
-        if node.is_dir():
-            env["PATH"] = f"{node}:{env['PATH']}"
+    if Path(".nvmrc").exists():
+        found = subprocess.run(["bash", "-c", 'source "$1" && printf %s "$PATH"', "-",
+                                str(HERE.parent / "template/factory/use-node.sh")], capture_output=True, text=True)
+        if found.returncode:
+            print(found.stderr.strip(), file=sys.stderr)  # the agent can still start
+        else:
+            env["PATH"] = found.stdout
     permissions = {"allow": member.get("allow", []), "deny": member.get("deny", [])}
+    instructions = (HERE / "roles" / f"{role}.md").read_text()
+    if role != "orchestrator":
+        instructions += "\n" + (HERE / "worker-rules.md").read_text()
     args = ["claude", "--model", member["model"], "--name", member["tab"], "--strict-mcp-config",
-            "--append-system-prompt-file", str(HERE / "roles" / f"{role}.md"),
+            "--append-system-prompt", instructions,
             "--settings", json.dumps({"permissions": permissions})]
     if "mode" in member:
         args += ["--permission-mode", member["mode"]]

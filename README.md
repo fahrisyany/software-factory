@@ -52,8 +52,8 @@ To add something later, run the same command in the project and describe it.
 4. Copy `tasks/EXAMPLE.md` to `tasks/001-something.md` and write your first task.
 5. Commit: `git add -A && git commit -m "First task"`. Workers only see committed files.
 
-For a web or command-line app, `python3 factory/factory.py setup web lean "My app" "What it does"` does steps 2 and 3,
-the stack in step 1, and the first task. Use `cli` for command line, and any budget.
+For a web or command-line app, the `setup` command under [Run it](#run-it) does steps 2 and 3, the stack in
+step 1, and the first task. Use `cli` for command line, and any budget.
 
 ### With Hermes
 If you use [Hermes Agent](https://github.com/NousResearch/hermes-agent), you can plan in a conversation.
@@ -82,7 +82,8 @@ It works for new projects and for git repositories that already have code. There
 uncommitted changes and a branch first, and runs your existing checks before planning.
 
 You talk to the Orchestrator. Run the same command again to return to the space or restart a worker
-that stopped. Models and permissions are in `herdr/team.json`, instructions in `herdr/roles/`.
+that stopped. Models and permissions are in `herdr/team.json`, instructions in `herdr/roles/` and
+`herdr/worker-rules.md`.
 This doesn't use `factory.py`, so **its spending caps, retry limits and merge gates don't apply**: the
 orchestrator is only told to stop for your approval.
 
@@ -138,7 +139,7 @@ Set `"budget"` in `factory/config.json` to one of these:
 | | `lean` | `standard` (default) | `strict` |
 |---|---|---|---|
 | Good for | Small apps, tight limits | Most apps | Logins, payments, personal data |
-| Spending per day | $3 | $10 | $20 |
+| Spending per day (highest allowed: $30) | $3 | $10 | $20 |
 | Worker | Sonnet | Sonnet | Sonnet; Opus for tasks with `Review: yes` |
 | Planner | Sonnet | Opus | Opus |
 | After a failed try | Sonnet | Opus | Opus |
@@ -180,7 +181,6 @@ payments, have a person check the security too.
 ## Caps (`factory/config.json`)
 | Cap | Lean | Standard | Strict | Highest allowed |
 |---|---|---|---|---|
-| Spending per day | $3 | $10 | $20 | $30 |
 | One planner call | $0.50 | $1 | $1 | $3 |
 | One worker | $0.80 | $2 | $3 | $5 |
 | One task review | $0.25 | $0.50 | $1 | $2 |

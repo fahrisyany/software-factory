@@ -58,7 +58,7 @@ fi
 here="$(cd "$(dirname "$0")" && pwd)"
 use_agent() {
   if [ -n "$copilot" ]; then mv factory/config.copilot.json factory/config.json
-  else rm factory/config.copilot.json; fi
+  else rm factory/config.copilot.json factory/copilot.py; fi
 }
 if [ -n "$existing" ]; then
   cd "$folder"

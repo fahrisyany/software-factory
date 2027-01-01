@@ -254,6 +254,16 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.history()[0]["tries"], 2)
 
+    def test_lock_files_are_not_sent_to_the_reviewer(self):
+        names = "package-lock.json yarn.lock pnpm-lock.yaml Cargo.lock uv.lock poetry.lock"
+        seen = self.base / "seen"
+        self.prepare(f"touch good; echo APP > package.json; mkdir sub; for f in {names}; do "
+                     "yes LOCKED | head -40000 | tee $f > sub/$f; done", review=f"cat > {seen}; echo PASS")
+        code, out = self.factory("run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("+APP", seen.read_text())
+        self.assertNotIn("LOCKED", seen.read_text())
+
     def test_unclear_review_blocks(self):
         for answer in ("echo looks good", "true", "echo PASS or FAIL"):
             with self.subTest(answer):
@@ -602,6 +612,7 @@ class FactoryTest(unittest.TestCase):
         (bin_ / "copilot").chmod(0o755)
         self.env["PATH"] = f"{bin_}:{self.env['PATH']}"
         shutil.copy(HERE / "template/factory/config.copilot.json", self.app / "factory/config.json")
+        shutil.copy(HERE / "template/factory/copilot.py", self.app / "factory")
         for n in (self.app / "tasks").glob("[0-9]*.md"):
             n.unlink()
         (self.app / "factory/check.sh").write_text("test -f good")
@@ -657,6 +668,40 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("002  Thing", out)
         self.assertIn("--deny-tool=shell", self.calls()[0])
+
+    def test_copilot_workers_get_the_approved_programs(self):
+        tools = {"stack": "Rust", "commands": "- cargo run", "check_script": "set -euo pipefail\ntest -f good",
+                 "try_script": "echo HI", "worker_programs": ["cargo", "rustc"], "git_ignore": ["target/"]}
+        plan = json.dumps(json.loads(self.answer(tools=tools))["structured_output"])
+        self.fake_copilot(f"used(10)\nPath('good').touch() if '--allow-tool=write' in args else print({plan!r})\n")
+        code, out = self.factory("plan", typed="A tool\n3\n1\na\nq\n")
+        self.assertEqual(code, 0, out)
+        worker = self.calls()[1]
+        self.assertIn("--allow-tool=shell(cargo:*)", worker)
+        self.assertIn("--allow-tool=shell(rustc:*)", worker)
+        self.assertNotIn("--allow-tool=shell(npm:*)", worker)
+
+    def test_claude_projects_have_no_copilot_files(self):
+        self.assertEqual(list((self.app / "factory").glob("*copilot*")), [])
+
+    def test_herdr_agents_get_their_rules_and_the_right_node(self):
+        for version in ("v22.14.0", "v21.0.0"):
+            bin_ = self.base / f".nvm/versions/node/{version}/bin"
+            bin_.mkdir(parents=True)
+            (bin_ / "node").write_text(f"#!/bin/sh\necho {version}\n")
+            (bin_ / "node").chmod(0o755)
+        (bin_ / "claude").write_text('#!/bin/sh\nnode -v\nprintf "%s\\n" "$@"\n')
+        (bin_ / "claude").chmod(0o755)
+        self.env["PATH"] = f"{bin_}:{self.env['PATH']}"
+        for wanted in ("22", "v22.14.0"):
+            (self.app / ".nvmrc").write_text(wanted + "\n")
+            out = self.sh(str(HERE / "herdr/factory-space"), "agent", "builder")
+            self.assertTrue(out.startswith("v22.14.0\n"), out)
+        self.assertIn("You are the Builder", out)
+        self.assertIn("Rules for every worker", out)
+        self.assertNotIn("Rules for every worker", self.sh(str(HERE / "herdr/factory-space"), "agent", "orchestrator"))
+        (self.app / ".nvmrc").write_text("99\n")  # not installed, so the agent keeps the default
+        self.assertTrue(self.sh(str(HERE / "herdr/factory-space"), "agent", "builder").startswith("v21.0.0\n"))
 
     def remote(self):
         self.sh("git", "init", "-q", "--bare", str(self.base / "remote.git"), cwd=self.base)
@@ -715,6 +760,7 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual((repo / "AGENTS.md").read_text(), "mine")
         self.assertEqual((repo / ".gitignore").read_text().splitlines(), ["build", ".factory/", "__pycache__/"])
         self.assertIn("copilot.py", (repo / "factory/config.json").read_text())
+        self.assertTrue((repo / "factory/copilot.py").exists())
         self.assertFalse((repo / "factory/config.copilot.json").exists())
         done = subprocess.run([str(HERE / "new-project.sh"), "--existing", str(repo)], env=self.env,
                               capture_output=True)

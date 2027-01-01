@@ -292,8 +292,9 @@ def write_files(draft, new, files):
                     script = "#!/usr/bin/env bash\n" + script
                 (home / f"{name}.sh").write_text(script)
             config = (home / "config.json").read_text()
-            allowed = ", ".join(json.dumps(f"Bash({name} *)") for name in tools["worker_programs"])
-            config = config.replace('"Bash(npm *)", ', allowed + ", " if allowed else "")
+            for rule in ("Bash({} *)", "--allow-tool=shell({}:*)"):  # Claude Code, Copilot CLI
+                allowed = "".join(json.dumps(rule.format(name)) + ", " for name in tools["worker_programs"])
+                config = config.replace(json.dumps(rule.format("npm")) + ", ", allowed)
             (home / "config.json").write_text(config)
             with open(ROOT / ".gitignore", "a") as out:
                 out.writelines(one_line(line) + "\n" for line in tools["git_ignore"] if one_line(line))

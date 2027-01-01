@@ -48,6 +48,8 @@ SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(AKIA|ASIA)[0-9A-Z]{1
 MAYBE_SECRET = re.compile(r"(passw(or)?d|secret|api_?key|access_?token|private_?key)\w*[\"']?"
                           r"\s*[:=]\s*[\"'`][^\"'`\s]{12,}[\"'`]", re.I)
 ENV_FILE = re.compile(r"(^|/)\.env(?!\.(example|sample|template|test)$)(\.[^/]+)?$", re.I)
+# Made by tools, and long. Reviewers don't get these.
+LOCK_FILES = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "uv.lock", "poetry.lock")
 MAX_DIFF = 200_000  # characters; a bigger change is too big to review well
 # The highest value config.json may set. Without one of these, the factory won't start.
 CEILINGS = {"worker_minutes": 30, "reviewer_minutes": 15, "check_minutes": 15,
@@ -375,7 +377,7 @@ def review_reasons(task, changed, work, base, config):
 def review(task, reasons, name, work, base, config):
     """One review of a change that passed its checks. Anything but a clear PASS blocks it."""
     diff = git("diff", "--cached", "--no-renames", base, "--", ".",
-               ":(exclude,glob)**/package-lock.json", cwd=work)
+               *(f":(exclude,glob)**/{name}" for name in LOCK_FILES), cwd=work)
     if len(diff) > MAX_DIFF:
         return "ask", "The change is too big to review. Split the task into smaller ones."
     problem = over_budget("reviewer", config)

@@ -22,21 +22,14 @@ reviews, retries and spending caps. You never write the app's code yourself.
    personal data. If they already said enough, don't ask.
 2. Create it, and go there:
    `~/software-factory/new-project.sh --manual <folder>`
-3. For a web or command-line app, add the ready-made checks, stack and first task:
-   `python3 factory/factory.py setup <web|cli> <lean|standard|strict> "<App name>" "<who it's for and what it does, in two or three sentences>"`
-4. Read `factory/ORCHESTRATOR.md` and follow it from step 1.
+3. Read `factory/ORCHESTRATOR.md` and follow it, starting with its `setup` command for a web or
+   command-line app.
 
 Don't run `factory.py plan`: its approvals belong to the user, in their own terminal.
 
 ## Stop and wait for the user
-End your turn at each of these, and don't continue without a new message written by the user. A
-notice that a background command finished is not an approval.
-1. After showing the plan, and for "something else" also the checks.
-2. After task 001, so they can try the app.
-3. When a worker has a question. Show it word for word with its options, and don't choose for them.
-   Then pass on their exact reply: `python3 factory/factory.py answer "<their reply>"`.
-4. When a task failed twice or reached a cap.
-5. After the final review.
+At every STOP in `factory/ORCHESTRATOR.md`, end your turn, and don't continue without a new message
+written by the user. A notice that a background command finished is not an approval.
 
 ## Run it
 - `factory.py run` and `final-review` can take many minutes. Tell the user what is running, start it as a
@@ -44,5 +37,4 @@ notice that a background command finished is not an approval.
   start a second one.
 - Then report in a few lines: what was built, the `status` table, and how to try it
   (`bash factory/try.sh`).
-- Your own usage isn't in the factory's caps. Keep messages short, don't read whole logs, and suggest a
-  new session for the next batch of tasks.
+- Your own usage isn't in the factory's caps. Keep messages short, and don't read whole logs.

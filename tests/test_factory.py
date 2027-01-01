@@ -485,6 +485,78 @@ class FactoryTest(unittest.TestCase):
         (self.base / ".nvm/versions/node/v21.0.0/bin/node").write_text("#!/bin/sh\necho v21.0.0\n")
         self.assertIn("needs Node 22.13", self.factory("plan", typed="An app\n1\n")[1])
 
+    def asking(self, then="touch good"):
+        """A worker that writes half the work, asks, and needs both the answer and that half."""
+        return ("cat > seen; if grep -q 'Answer: blue' seen; then test -f half && " + then +
+                "; else echo half > half; printf '# Which color?\\n1. blue\\n## Done when\\n- x\\n' > QUESTION.md; fi")
+
+    def test_answer_continues_the_earlier_work_and_the_rest(self):
+        self.prepare(self.asking(), tasks=2, check="test -f good && test -f half")
+        code, out = self.factory("run")
+        self.assertEqual(code, 1)
+        self.assertIn("factory.py answer", out)
+        self.assertIn("has a question", self.factory("run")[1])  # asks for the answer, doesn't run
+        self.assertEqual([(h["result"], h["tries"]) for h in self.history()], [("needs you", 0)])
+        code, out = self.factory("answer", typed="blue\na\nblue\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Which color?", out)
+        self.assertIn("Answer: blue", (self.app / "tasks/001-t.md").read_text())
+        self.assertFalse((self.app / "QUESTION.md").exists())
+        self.assertEqual(self.history()[1]["result"], "done")
+        self.assertEqual(self.branches(), [])
+        self.assertClean()
+        self.assertIn("No worker is waiting", self.factory("answer")[1])
+
+    def test_answer_waits_for_a_reply_and_survives_an_interruption(self):
+        self.prepare(self.asking())
+        self.factory("run")
+        code, out = self.factory("answer", typed="")
+        self.assertEqual(code, 1)
+        self.assertClean()
+        self.assertEqual(len(self.history()), 1)
+        config = self.app / "factory/config.json"  # out of budget just after answering
+        original = config.read_text()
+        config.write_text(original.replace('"usd_per_day": 30', '"usd_per_day": 4.5'))
+        self.sh("git", "commit", "-qam", "less")
+        self.assertIn("spending cap", self.factory("answer", typed="blue\n")[1])
+        config.write_text(original)
+        self.sh("git", "commit", "-qam", "more")
+        code, out = self.factory("answer")  # doesn't ask again
+        self.assertEqual(code, 0, out)
+
+    def test_answer_can_include_a_change_to_the_checks(self):
+        self.prepare(self.asking())
+        self.factory("run")
+        check = self.app / "factory/check.sh"
+        check.write_text("test -f good # changed")
+        code, out = self.factory("answer", typed="blue\nn\n")
+        self.assertIn("Nothing was saved", out)
+        (self.app / "other").touch()
+        self.assertIn("Commit your other changes", self.factory("answer", typed="blue\n")[1])
+        (self.app / "other").unlink()
+        code, out = self.factory("answer", typed="blue\ny\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("+test -f good # changed", out)
+        self.assertClean()
+
+    def test_answer_starts_over_if_the_earlier_work_no_longer_fits(self):
+        self.prepare(self.asking(then="true; cat half > good"))
+        self.factory("run")
+        (self.app / "half").write_text("mine")
+        self.sh("git", "add", "-A")
+        self.sh("git", "commit", "-qm", "my own half")
+        code, out = self.factory("answer", typed="blue\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.app / "good").read_text(), "mine")
+        self.assertEqual(len(self.branches()), 1)  # the earlier work isn't thrown away
+
+    def test_guided_setup_asks_worker_questions(self):
+        self.planned(self.answer(), worker=["bash", "-c", self.asking(), "{usd}", "{model}"])
+        code, out = self.factory("plan", typed="An app\n1\n1\na\na\nblue\nq\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([h["result"] for h in self.history()], ["needs you", "done"])
+        self.assertIn("Try the app before the rest", out)
+
     def test_bad_task_is_refused(self):
         self.prepare("touch good")
         (self.app / "tasks/002-vague.md").write_text("# Make it nice\n")

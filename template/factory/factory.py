@@ -2,6 +2,7 @@
 """The factory loop: task -> worker -> checks -> review if risky -> merge, all capped.
 
   python3 factory/factory.py plan        describe what you want, approve the tasks, and build them
+  python3 factory/factory.py answer      answer a worker's question, and let it continue
   python3 factory/factory.py run 001     run one task (stage 1)
   python3 factory/factory.py run         run the next tasks in order (stage 2)
   python3 factory/factory.py final-review     review the whole app once every task is done
@@ -301,6 +302,22 @@ def run_checks(copy, log, config):
             + tail(log).replace(str(copy), "."))
 
 
+def quoted(question):
+    """A question the way it's written in a task file, so it can't be read as part of the task."""
+    return "\n".join(("> " + line).rstrip() for line in question.splitlines())
+
+
+def is_answered(task, entry):
+    """Whether this result was a question, and its answer is in the task file now."""
+    return bool(entry and entry.get("question") and quoted(entry["question"]) in task["text"])
+
+
+def question_waiting():
+    """The number of the first task that waits for an answer, or None."""
+    results = latest_results()
+    return next((n for n in load_tasks() if results.get(n, {}).get("question")), None)
+
+
 def asks_for_review(task):
     return bool(re.search(r"^Review: *yes\b", task["text"], re.M | re.I))
 
@@ -357,11 +374,11 @@ def review(task, reasons, name, work, base, config):
     return "passed", ""
 
 
-def attempt(task, number, work, base, config, feedback, model):
+def attempt(task, number, work, base, config, feedback, model, note=""):
     """One try. Returns (result, explanation): passed, failed (may retry),
-    ask (needs the user) or paused (an outage, which doesn't count)."""
+    ask (needs the user), question or paused (an outage, which doesn't count)."""
     log = DATA / "logs" / f"{work.name}-try{number}.log"
-    prompt = (ROOT / "factory/worker.md").read_text() + "\n\n# Your task\n\n" + task["text"]
+    prompt = (ROOT / "factory/worker.md").read_text() + "\n\n# Your task\n\n" + task["text"] + note
     if feedback:
         prompt += ("\n\n# Your last try failed\n\nYour earlier changes are still in this "
                    "folder. Fix the cause:\n\n" + feedback)
@@ -374,7 +391,7 @@ def attempt(task, number, work, base, config, feedback, model):
     if question.exists():
         text = question.read_text().strip()
         question.unlink()
-        return "ask", "The worker has a question:\n" + text
+        return "question", text or "The worker stopped to ask something, but didn't write what."
     if code is None:
         return "ask", f"The worker passed the {config['worker_minutes']}-minute limit."
     if code:
@@ -415,15 +432,25 @@ def run_task(task, config):
                    "Replace it with smaller, clearer tasks.")
     if over_budget("worker", config):
         raise Stop(over_budget("worker", config))
+    last = latest_results().get(task["number"])
+    earlier = last["branch"] if is_answered(task, last) else None
     started, spent_before = time.time(), spent_ever()
     base = git("rev-parse", "HEAD")
-    name = f"{task['number']}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    name = f"{task['number']}-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}"
     branch = f"factory/{name}"
     work = copies_folder() / name
     git("worktree", "add", "-q", "-b", branch, str(work), base)
 
     print(f"Task {task['number']}: {task['title']}", flush=True)
-    result, why, tries = "failed", "", 0
+    result, why, tries, note = "failed", "", 0, ""
+    if earlier:
+        try:
+            git("cherry-pick", "--no-commit", earlier, cwd=work)
+            note = ("\n\n# Continue your earlier work\n\nYour changes from before you asked are in this "
+                    "folder. The user's answer is at the end of the task.")
+        except Stop:  # the project changed too much since then
+            git("reset", "-q", "--hard", base, cwd=work)
+            earlier = None
     try:
         while result == "failed" and tries < allowed:
             if over_budget("worker", config):
@@ -435,13 +462,16 @@ def run_task(task, config):
                 model = config["risky_worker_model"]
             if used + tries > 1:
                 model = config["retry_model"]
-            result, why = attempt(task, tries, work, base, config, why, model)
+            result, why = attempt(task, tries, work, base, config, why, model, note)
             if result == "failed":
                 print("  failed: " + why.splitlines()[0], flush=True)
     except KeyboardInterrupt:
         result, why = "ask", "You stopped it."
     if result == "paused":
         tries -= 1  # an outage is not the task's fault
+    question = why if result == "question" else None
+    if question:
+        tries -= 1  # asking is better than guessing
 
     if result != "passed":
         git("add", "-A", cwd=work)
@@ -460,13 +490,15 @@ def run_task(task, config):
     if git("rev-parse", branch) == base or result == "passed":
         git("branch", "-q", "-D", branch)
         branch = None
+    if earlier and (branch or result == "passed"):
+        git("branch", "-q", "-D", earlier)  # its work is included in the new one
 
     state = {"passed": "done", "paused": "paused"}.get(result, "needs you")
     entry = {"task": task["number"], "result": state,
              "tries": tries, "seconds": round(time.time() - started),
              "usd": round(spent_ever() - spent_before, 4), "budget": config["budget"],
              "branch": branch,
-             "why": why, "finished": time.strftime("%Y-%m-%d %H:%M")}
+             "why": why, "question": question, "finished": time.strftime("%Y-%m-%d %H:%M")}
     with open(HISTORY, "a") as out:
         out.write(json.dumps(entry) + "\n")
     if result == "passed":
@@ -475,9 +507,12 @@ def run_task(task, config):
     if result == "paused":
         print(f"  paused, and this try doesn't count. Claude couldn't run:\n{why}\n"
               "  Once that is solved, start the factory again.")
+    elif question:
+        print(f"  needs you: the worker has a question.\n\n{question}\n\n"
+              "  Answer it with: python3 factory/factory.py answer")
     else:
         print(f"  needs you: {why}")
-    if branch:
+    if branch and not question:
         print(f"  unfinished work: git diff {base[:8]} {branch}")
     return False
 
@@ -581,7 +616,10 @@ def run(only):
         return True
     print(estimate(config, len(todo)), flush=True)
     for number in todo[:config["tasks_per_run"]]:
-        if results.get(number, {}).get("result") == "needs you":
+        waiting = results.get(number, {})
+        if waiting.get("question") and not is_answered(tasks[number], waiting):
+            raise Stop(f"Task {number} has a question. Answer it with: python3 factory/factory.py answer")
+        if waiting.get("result") == "needs you" and not waiting.get("question"):
             raise Stop(f"Task {number} needs you. Fix the cause, then: "
                        f"python3 factory/factory.py run {number}")
         if not run_task(tasks[number], config):
@@ -615,6 +653,8 @@ def status():
     for number, entry in results.items():
         if entry["result"] != "done":
             print(f"\nTask {number} {entry['result'].replace('paused', 'is paused')}: {entry['why']}")
+            if entry.get("question"):
+                print("Answer it with: python3 factory/factory.py answer")
             if entry["branch"]:
                 print(f"Unfinished work is on branch {entry['branch']}")
     return True
@@ -628,6 +668,9 @@ def main():
         elif args == ["plan"]:
             import plan
             ok = plan.guided()
+        elif args == ["answer"]:
+            import plan
+            ok = plan.answer_and_build()
         elif args == ["estimate"]:
             ok = show_estimate()
         elif args == ["final-review"]:

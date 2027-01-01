@@ -23,6 +23,8 @@ workers, keeps time, retries and merges. You plan, and explain results. You don'
 5. If a task needs the user, run `python3 factory/factory.py status`, read the log, and explain
    the cause in plain words. Usually the task needs to be clearer or smaller. Propose the
    new wording, and after approval commit it and run that task again.
+   If a worker has a question, show it to the user word for word with its options. The answer is
+   theirs: they can run `python3 factory/factory.py answer` in their own terminal. Don't answer for them.
    "Paused" means Claude couldn't run, for example at a usage limit. Tell the user the reason,
    and start the factory again only once it is solved.
 6. When every task is done, run `python3 factory/factory.py final-review` once. If it is FAIL,

@@ -376,6 +376,62 @@ def what_next(question, actions):
         try_app()
 
 
+def answer(show=True):
+    """Ask the user a worker's question, save the answer in the task file, and commit it."""
+    number = factory.question_waiting()
+    if not number:
+        raise Stop("No worker is waiting for an answer.")
+    task, entry = factory.load_tasks()[number], factory.latest_results()[number]
+    if factory.is_answered(task, entry):
+        return number  # answered before, but the task hasn't run since
+    if show:
+        print(f"\nTask {number}, {task['title']}, has a question:\n\n{entry['question']}")
+    reply = one_line(ask_text("\nYour answer? A number or your own words. The worker continues from "
+                              "where it stopped.\n(Changes to factory/check.sh are yours to make: "
+                              "edit it first if your answer needs one)"))
+    lines = factory.git("status", "--porcelain").splitlines()
+    changed = [line.split(maxsplit=1)[1] for line in lines]
+    if changed == ["factory/check.sh"]:
+        print("\nYou changed the checks:\n\n" + factory.git("diff", "HEAD", "--", "factory/check.sh"))
+        if choose("\nSave this change too?  [y]es  [n]o", ["y", "n"]) == "n":
+            raise Stop("Nothing was saved. Undo or finish your change, then answer again.")
+    elif changed:
+        raise Stop("Commit your other changes first, then answer again: " + ", ".join(changed))
+    path = next((ROOT / "tasks").glob(f"{number}-*.md"))
+    path.write_text(f"{path.read_text().rstrip()}\n\n## Answer from the user\n\n"
+                    f"{factory.quoted(entry['question'])}\n\nAnswer: {reply}\n")
+    factory.git("add", "--", "tasks", "factory/check.sh")
+    factory.git("commit", "-q", "-m", f"Answer the question in task {number}")
+    return number
+
+
+def build(only=None, answering=False):
+    """Run tasks, and ask the user each time a worker has a question. Returns False if it stopped."""
+    show = True
+    while True:
+        if answering:
+            ok = factory.run(answer(show))
+        else:
+            ok = factory.run(only)
+        if ok:
+            if not answering or only or not factory.tasks_left():
+                return True
+            answering = False  # the question is settled, so carry on with the rest
+            continue
+        if not factory.question_waiting():
+            return False
+        if choose("\n[a]nswer now   [q]uit", ["a", "q"]) == "q":
+            return False
+        answering, show = True, False  # the question was just printed
+
+
+def answer_and_build():
+    first = factory.question_waiting()
+    done = len(factory.load_tasks()) - len(factory.tasks_left())
+    # The first task of a project stops afterwards, so the user can try the app.
+    return build(only=first if done == 0 else None, answering=True)
+
+
 def guided():
     factory.load_config()
     tasks = factory.load_tasks()
@@ -388,7 +444,7 @@ def guided():
         return True
     print()
     if new:
-        if not factory.run(next(iter(factory.load_tasks()))):
+        if not build(next(iter(factory.load_tasks()))):
             return False
         if len(factory.load_tasks()) > 1:
             print("\nThe first task is done. Try the app before the rest is built.")
@@ -396,7 +452,7 @@ def guided():
                 print("\nContinue any time with: python3 factory/factory.py run")
                 return True
     while factory.tasks_left():
-        if not factory.run(None):
+        if not build():
             return False
         if factory.tasks_left() and choose("\nKeep building?  [y]es  [n]o", ["y", "n"]) == "n":
             print("\nContinue any time with: python3 factory/factory.py run")

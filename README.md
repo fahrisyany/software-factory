@@ -59,6 +59,7 @@ Or open Hermes in the folder and say: "Read factory/ORCHESTRATOR.md and help me 
 | Command | What it does |
 |---|---|
 | `python3 factory/factory.py plan` | Guided: plans new tasks with you, then builds them |
+| `python3 factory/factory.py answer` | Shows a worker's question, saves your answer, and continues |
 | `bash factory/try.sh` | Starts the app, if it was made with the guided setup |
 | `python3 factory/factory.py estimate` | Shows what the tasks left will probably cost |
 | `python3 factory/factory.py run 001` | Stage 1: runs one task |
@@ -69,6 +70,12 @@ Or open Hermes in the folder and say: "Read factory/ORCHESTRATOR.md and help me 
 Start with stage 1. Move to stage 2 when single tasks pass reliably.
 
 ## When a task needs you
+**A worker has a question.** The guided setup shows it, and you answer with a number or your own words.
+Otherwise, run `python3 factory/factory.py answer`. The answer is saved in the task file, the worker
+continues from where it stopped, and then the rest is built. A question doesn't use up a try. If your
+answer needs a change to `factory/check.sh`, make it before you answer: workers can't.
+
+**A task failed twice, or reached a cap.**
 The loop stops, because later tasks may depend on that one. `status` gives the reason, and the
 unfinished work is kept on its own git branch. Usually the task needs to be clearer or smaller.
 Edit it, commit, and run it again by number. The new try starts fresh.

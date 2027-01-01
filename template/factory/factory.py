@@ -5,12 +5,13 @@
   python3 factory/factory.py answer      answer a worker's question, and let it continue
   python3 factory/factory.py run 001     run one task (stage 1)
   python3 factory/factory.py run         run the next tasks in order (stage 2)
+  python3 factory/factory.py ticket FILE      build a Jira ticket on its own branch, and push it
   python3 factory/factory.py final-review     review the whole app once every task is done
   python3 factory/factory.py setup web lean "App name" "What it does"   ready-made files, for planning by hand
   python3 factory/factory.py estimate   what the tasks left will probably cost
   python3 factory/factory.py status      show every task, its time and its tries
 
-It never pushes. Work that doesn't pass is kept on its own git branch.
+Only `ticket` pushes, and only its own branch. Work that doesn't pass is kept on its own git branch.
 """
 import contextlib
 import fcntl
@@ -31,6 +32,8 @@ DATA = ROOT / ".factory"  # ignored by git: logs and history
 HISTORY = DATA / "history.jsonl"
 SPENDING = DATA / "spending.jsonl"
 FINAL_REVIEWS = DATA / "final-reviews.jsonl"
+# Shared by every project of this user, for the monthly cap
+MONTHLY = Path.home() / ".cache/software-factory/spending.jsonl"
 PROTECTED = ("factory/", "tasks/")  # workers may not change their own rules
 TEST_FILE = re.compile(r"(^|/)(tests?|e2e|__tests__)/|\.(test|spec)\.|(^|/)test_", re.I)
 # Added lines in a test file that may switch tests off
@@ -101,6 +104,9 @@ def load_config():
         value = config.get(name)
         if type(value) not in (int, float) or not 0 < value <= highest:
             raise Stop(f"config.json: {name} must be above 0 and at most {highest}.")
+    month = config.get("usd_per_month")
+    if month is not None and (type(month) not in (int, float) or not 0 < month <= 1000):
+        raise Stop("config.json: usd_per_month must be above 0 and at most 1000.")
     for name in ("tries", "total_tries", "tasks_per_run", "final_reviews_per_day",
                  "planner_calls"):
         if type(config[name]) is not int:
@@ -129,6 +135,17 @@ def load_config():
 def record_spending(usd):
     with open(SPENDING, "a") as out:
         out.write(json.dumps({"day": time.strftime("%Y-%m-%d"), "usd": usd}) + "\n")
+    MONTHLY.parent.mkdir(parents=True, exist_ok=True)
+    with open(MONTHLY, "a") as out:
+        out.write(json.dumps({"month": this_month(), "usd": usd}) + "\n")
+
+
+def this_month():
+    return time.strftime("%Y-%m", time.gmtime())  # Copilot resets at 00:00 UTC on the 1st
+
+
+def spent_this_month():
+    return sum(e["usd"] for e in read_lines(MONTHLY) if e["month"] == this_month())
 
 
 def spent_ever():
@@ -153,7 +170,12 @@ def needed(kind, config):
 
 
 def over_budget(kind, config):
-    """Why the next agent can't start today, or an empty string."""
+    """Why the next agent can't start, or an empty string."""
+    month = config.get("usd_per_month")
+    if month and spent_this_month() + needed(kind, config) > month:
+        return (f"This month's spending cap is too close: ${spent_this_month():.2f} of ${month:.2f} "
+                f"used in all projects, and the next {kind.replace('_', ' ')} needs "
+                f"${needed(kind, config):.2f} free.")
     if spent_today() + needed(kind, config) <= config["usd_per_day"]:
         return ""
     return (f"Today's spending cap is too close: ${spent_today():.2f} of "
@@ -247,7 +269,8 @@ def run_agent(kind, work, log, prompt, config, model):
     record_spending(cap)  # count the whole cap first, in case this is interrupted
     values = {"{usd}": str(cap), "{model}": model}
     command = config[kind if kind in ("worker", "planner") else "reviewer"]
-    argv = [values.get(part, part) for part in command]
+    # {factory} is this project's own folder, never a worker's copy of it
+    argv = [values.get(part, part.replace("{factory}", str(ROOT / "factory"))) for part in command]
     code = run_limited(argv, work, config[f"{kind}_minutes"], log, prompt)
     said = log.read_text(errors="replace")
     outage = code not in (None, 0)
@@ -631,6 +654,74 @@ def run(only):
     return True
 
 
+def ticket_task(text):
+    """A pasted Jira ticket as a task: a title, and its acceptance criteria as "Done when"."""
+    text = text.strip() + "\n"
+    if not text.startswith("# "):
+        text = "# " + text
+    text, found = re.subn(r"^(?:#+ *|h\d\. *)?\*?(?:acceptance criteria|done when)\*? *:? *\*? *$",
+                          "## Done when", text, count=1, flags=re.M | re.I)
+    if found:
+        head, criteria = text.split("## Done when", 1)
+        criteria = re.sub(r"^ *(?:[*•]|\d+[.)]|#(?!#)) +", "- ", criteria, flags=re.M)
+        text = head + "## Done when" + re.sub(r"\A\n{2,}", "\n", criteria)
+    if not re.search(r"^## Done when\s*\n(?:(?!## ).*\n)*?- \S", text, re.M):
+        raise Stop('The ticket needs an "Acceptance criteria" heading with a list under it.')
+    return text
+
+
+def next_number():
+    """A task number no ticket branch or earlier run has used, as history is shared by branches."""
+    names = [path.name for path in (ROOT / "tasks").glob("*.md")]
+    for branch in git("for-each-ref", "--format=%(refname)", "refs/heads/ticket").splitlines():
+        names += [Path(name).name for name in git("ls-tree", "--name-only", branch, "tasks/").splitlines()]
+    used = [int(name[:3]) for name in names + list(latest_results()) if name[:3].isdigit()]
+    return f"{max(used, default=0) + 1:03}"
+
+
+def ticket(file):
+    """Build one ticket on the branch ticket/<file name>, then push that branch for a pull request."""
+    source = Path(file).expanduser()
+    if not source.is_file():
+        raise Stop(f"There is no file {file}.")
+    text = ticket_task(source.read_text())
+    slug = re.sub(r"[^a-z0-9]+", "-", source.stem.lower()).strip("-")[:40] or "ticket"
+    branch = f"ticket/{slug}"
+    lock = start()[0]
+    current = git("branch", "--show-current")
+    if current != branch:
+        if git("branch", "--list", branch):
+            git("checkout", "-q", branch)
+        elif not current or current.startswith("ticket/"):
+            raise Stop("Switch to your main branch first, so the new ticket starts from it.")
+        else:
+            git("checkout", "-q", "-b", branch)
+            git("config", f"branch.{branch}.factorybase", current)
+
+    path = next((ROOT / "tasks").glob(f"[0-9][0-9][0-9]-{slug}.md"), None)
+    number = path.name[:3] if path else next_number()
+    path = path or ROOT / f"tasks/{number}-{slug}.md"
+    done = latest_results().get(number, {}).get("result") == "done"
+    if not done:
+        old = path.read_text() if path.exists() else ""
+        answers = old[old.find("\n## Answer from the user"):] if "\n## Answer from the user" in old else ""
+        path.write_text(text + answers)
+        if git("status", "--porcelain"):
+            git("add", "--", "tasks")
+            git("commit", "-q", "-m", f"Ticket {source.stem}")
+    lock.close()
+    if not done and not run(number):
+        print(f"\nYou're still on {branch}. After fixing the ticket file, run the same command again.")
+        return False
+
+    git("push", "-q", "-u", "origin", branch)
+    base = git("config", "--default", "", f"branch.{branch}.factorybase")
+    if base:
+        git("checkout", "-q", base)
+    print(f"\nPushed {branch}. Open a pull request for it.")
+    return True
+
+
 def show_estimate():
     print(estimate(load_config(), len(tasks_left())))
     return True
@@ -651,6 +742,9 @@ def status():
               f"{needed:>12}  {task['title']}")
     print(f"\nSpent today: ${spent_today():.2f} of ${config['usd_per_day']:.2f}, {config['budget']} budget "
           "(at API prices; a Claude plan counts it against your usage limits instead)")
+    if config.get("usd_per_month"):
+        print(f"This month, all projects: ${spent_this_month():.2f} of ${config['usd_per_month']:.2f}, "
+              f"which is {spent_this_month() * 100:.0f} AI credits on Copilot")
     for number, entry in results.items():
         if entry["result"] != "done":
             print(f"\nTask {number} {entry['result'].replace('paused', 'is paused')}: {entry['why']}")
@@ -677,6 +771,8 @@ def main():
             ok = plan.setup(*args[1:])
         elif args == ["estimate"]:
             ok = show_estimate()
+        elif args[:1] == ["ticket"] and len(args) == 2:
+            ok = ticket(args[1])
         elif args == ["final-review"]:
             ok = final_review()
         elif args[:1] == ["run"] and len(args) <= 2:

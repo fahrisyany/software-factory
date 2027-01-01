@@ -2,6 +2,7 @@
 Run: python3 tests/test_factory.py"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -586,6 +587,138 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("strict budget", self.factory("estimate")[1])
         self.assertIn("already has tasks", self.factory("setup", "cli", "lean", "X", "Y")[1])
         self.assertIn("Commit your changes", self.factory("run")[1])  # the plan isn't approved yet
+
+    def fake_copilot(self, body):
+        """Switch the app to the Copilot setup, with a fake `copilot` on PATH."""
+        bin_ = self.base / "bin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / "copilot").write_text(
+            "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+            "prompt = sys.stdin.read()\n"
+            f"with open({str(self.base / 'calls')!r}, 'a') as log: log.write(json.dumps(args) + '\\n')\n"
+            "def used(credits):\n"
+            "    path = args[args.index('--usage-output-file') + 1]\n"
+            "    Path(path).write_text(json.dumps({'totalNanoAiu': int(credits * 1e9)}))\n" + body)
+        (bin_ / "copilot").chmod(0o755)
+        self.env["PATH"] = f"{bin_}:{self.env['PATH']}"
+        shutil.copy(HERE / "template/factory/config.copilot.json", self.app / "factory/config.json")
+        for n in (self.app / "tasks").glob("[0-9]*.md"):
+            n.unlink()
+        (self.app / "factory/check.sh").write_text("test -f good")
+        self.sh("git", "add", "-A")
+        self.sh("git", "commit", "-qm", "copilot")
+
+    def calls(self):
+        return [json.loads(x) for x in (self.base / "calls").read_text().splitlines()]
+
+    def write_task(self):
+        (self.app / "tasks/001-t.md").write_text(TASK.format(1))
+        self.sh("git", "add", "-A")
+        self.sh("git", "commit", "-qm", "task")
+
+    def test_copilot_cost_counts_in_credits(self):
+        self.fake_copilot("Path('good').touch()\nused(42)\nprint('done')\n")
+        self.write_task()
+        code, out = self.factory("run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.history()[0]["usd"], 0.42)
+        call = self.calls()[0]
+        self.assertEqual(call[call.index("--max-ai-credits") + 1], "150")
+        self.assertIn("--allow-tool=write", call)
+        self.assertIn("42 AI credits", self.factory("status")[1])
+
+    def test_copilot_cap_uses_a_try_and_outage_pauses(self):
+        for credits, result, tries in ((149, "needs you", 1), (0, "paused", 0)):
+            with self.subTest(result):
+                self.setUp()
+                self.fake_copilot(f"used({credits})\nsys.exit(1)\n")
+                self.write_task()
+                self.factory("run")
+                self.assertEqual((self.history()[0]["result"], self.history()[0]["tries"]), (result, tries))
+
+    def test_monthly_cap_covers_every_project(self):
+        self.fake_copilot("Path('good').touch()\nused(42)\n")
+        self.write_task()
+        ledger = self.base / ".cache/software-factory/spending.jsonl"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({"month": time.strftime("%Y-%m", time.gmtime()), "usd": 59}) + "\n")
+        code, out = self.factory("run")
+        self.assertEqual(code, 1)
+        self.assertIn("month's spending cap", out)
+        self.assertFalse((self.base / "calls").exists())
+
+    def test_copilot_planner_reads_wrapped_json(self):
+        item = {"title": "Thing", "description": "Do.", "done_when": ["1 gives 2"],
+                "not_included": "", "review": False}
+        plan = json.dumps({"questions": [], "assumptions": [], "left_out": [], "tasks": [item]})
+        self.fake_copilot(f"used(10)\nprint('Here: ```json\\n' + {plan!r} + '\\n```')\n")
+        self.write_task()
+        code, out = self.factory("plan", typed="More\nq\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("002  Thing", out)
+        self.assertIn("--deny-tool=shell", self.calls()[0])
+
+    def remote(self):
+        self.sh("git", "init", "-q", "--bare", str(self.base / "remote.git"), cwd=self.base)
+        self.sh("git", "remote", "add", "origin", str(self.base / "remote.git"))
+
+    def pushed(self):
+        return self.sh("git", "ls-remote", "--heads", "origin")
+
+    def test_tickets_are_pushed_on_their_own_branches(self):
+        self.prepare("echo $RANDOM$RANDOM > good", tasks=0)
+        self.remote()
+        before = self.sh("git", "rev-parse", "main")
+        for key in ("ABC-1", "ABC-2"):
+            file = self.base / f"{key}.md"
+            file.write_text("Add a thing\n\nDetails.\n\nAcceptance Criteria:\n\n* It works\n* It saves\n")
+            code, out = self.factory("ticket", str(file))
+            self.assertEqual(code, 0, out)
+        self.assertEqual(self.sh("git", "branch", "--show-current"), "main")
+        self.assertEqual(self.sh("git", "rev-parse", "main"), before)  # never merged into main
+        self.assertIn("ticket/abc-1", self.pushed())
+        self.assertIn("ticket/abc-2", self.pushed())
+        self.assertEqual([h["task"] for h in self.history()], ["001", "002"])
+        self.assertIn("- It saves", self.sh("git", "show", "ticket/abc-2:tasks/002-abc-2.md"))
+        self.assertClean()
+
+    def test_failed_ticket_is_not_pushed_and_can_run_again(self):
+        self.prepare("cat > seen; if grep -q BETTER seen; then touch good; else date > n; fi", tasks=0)
+        self.remote()
+        file = self.base / "ABC-3.md"
+        file.write_text("# Thing\n\n## Done when\n- It works\n")
+        self.assertEqual(self.factory("ticket", str(file))[0], 1)
+        self.assertEqual(self.pushed(), "")
+        file.write_text("# Thing\n\nBETTER\n\n## Done when\n- It works\n")
+        code, out = self.factory("ticket", str(file))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ticket/abc-3", self.pushed())
+
+    def test_ticket_without_criteria_costs_nothing(self):
+        self.prepare("touch good", tasks=0)
+        file = self.base / "ABC-4.md"
+        file.write_text("Make it nicer")
+        self.assertIn("Acceptance criteria", self.factory("ticket", str(file))[1])
+        self.assertFalse((self.app / ".factory/spending.jsonl").exists())
+
+    def test_adding_to_an_existing_repository(self):
+        repo = self.base / "repo"
+        repo.mkdir()
+        self.sh("git", "init", "-q", cwd=repo)
+        (repo / "AGENTS.md").write_text("mine")
+        (repo / ".gitignore").write_text("build")
+        (self.base / "bin").mkdir()
+        (self.base / "bin/copilot").write_text("#!/bin/sh\n")
+        (self.base / "bin/copilot").chmod(0o755)
+        self.env["PATH"] = f"{self.base}/bin:{self.env['PATH']}"
+        self.sh(str(HERE / "new-project.sh"), "--copilot", "--existing", str(repo), cwd=self.base)
+        self.assertEqual((repo / "AGENTS.md").read_text(), "mine")
+        self.assertEqual((repo / ".gitignore").read_text().splitlines(), ["build", ".factory/", "__pycache__/"])
+        self.assertIn("copilot.py", (repo / "factory/config.json").read_text())
+        self.assertFalse((repo / "factory/config.copilot.json").exists())
+        done = subprocess.run([str(HERE / "new-project.sh"), "--existing", str(repo)], env=self.env,
+                              capture_output=True)
+        self.assertEqual(done.returncode, 1)
 
     def test_bad_task_is_refused(self):
         self.prepare("touch good")

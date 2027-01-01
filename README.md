@@ -71,6 +71,25 @@ the results and the workers' questions.
 - Hermes may ask permission for some steps, such as editing `AGENTS.md`.
 - After updating the factory, run the same command again to update the skill.
 
+## GitHub Copilot
+Workers can run with Copilot CLI instead of Claude Code:
+
+    npm install -g @github/copilot && copilot login
+    ~/software-factory/new-project.sh --copilot --existing ~/work-repo
+
+Then put your real checks in `factory/check.sh`, check `AGENTS.md`, and commit. The factory's
+dollar caps are AI credits there ($1 = 100 credits). `usd_per_month` (default 60, so 6,000 credits)
+covers all your projects on this computer, but not your Copilot chat or code review.
+
+## Jira tickets
+Paste a ticket into a file outside the repository, such as `~/tickets/ABC-123.md`. It needs a title
+on the first line and an "Acceptance criteria" heading with a list. From your main branch:
+
+    python3 factory/factory.py ticket ~/tickets/ABC-123.md
+
+It builds the ticket on `ticket/abc-123` and pushes that branch for a pull request. Nothing is
+merged into your main branch. One ticket is one task, so split large ones.
+
 ## Run it
 
 | Command | What it does |
@@ -173,7 +192,7 @@ payments, have a person check the security too.
   over the level's own value.
 
 ## Good to know
-- Work that passes is merged into your current branch on this computer. Nothing is pushed.
+- Work that passes is merged into your current branch on this computer. Only `ticket` pushes, and only its own branch.
 - Workers may edit files, and run `npm` commands and `check.sh` without asking you. npm can
   run any program, and the worker's folder is a separate copy, not a locked sandbox. Only
   use tasks and packages you trust. For another language, change `Bash(npm *)`.

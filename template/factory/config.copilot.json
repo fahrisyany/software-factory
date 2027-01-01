@@ -1,0 +1,26 @@
+{
+  "budget": "lean",
+  "usd_per_month": 60,
+
+  "budgets": {
+    "lean": {"usd_per_day": 5, "worker_usd": 1.5, "reviewer_usd": 0.3, "final_review_usd": 0.5, "planner_usd": 0.5, "planner_model": "claude-sonnet-5.6", "worker_model": "claude-sonnet-5.6", "risky_worker_model": "claude-sonnet-5.6", "retry_model": "claude-sonnet-5.6", "reviewer_model": "claude-sonnet-5.6", "final_model": "claude-sonnet-5.6", "review": "risky", "security_review": false, "guess_task_usd": 0.6, "guess_final_usd": 0.25},
+    "standard": {"usd_per_day": 10, "worker_usd": 2.5, "reviewer_usd": 0.6, "final_review_usd": 2, "planner_usd": 1, "planner_model": "claude-opus-5.6", "worker_model": "claude-sonnet-5.6", "risky_worker_model": "claude-sonnet-5.6", "retry_model": "claude-opus-5.6", "reviewer_model": "claude-sonnet-5.6", "final_model": "claude-opus-5.6", "review": "risky", "security_review": false, "guess_task_usd": 0.8, "guess_final_usd": 0.6},
+    "strict": {"usd_per_day": 20, "worker_usd": 3, "reviewer_usd": 1, "final_review_usd": 2, "planner_usd": 1, "planner_model": "claude-opus-5.6", "worker_model": "claude-sonnet-5.6", "risky_worker_model": "claude-opus-5.6", "retry_model": "claude-opus-5.6", "reviewer_model": "claude-opus-5.6", "final_model": "claude-opus-5.6", "review": "always", "security_review": true, "guess_task_usd": 1.2, "guess_final_usd": 1}
+  },
+
+  "worker": ["python3", "{factory}/copilot.py", "{usd}", "{model}", "--allow-tool=write", "--allow-tool=shell(npm:*)", "--allow-tool=shell(bash factory/check.sh)", "--deny-tool=shell(git push)"],
+  "reviewer": ["python3", "{factory}/copilot.py", "{usd}", "{model}", "--deny-tool=write", "--deny-tool=shell"],
+  "planner": ["python3", "{factory}/copilot.py", "{usd}", "{model}", "--schema", "{schema}", "--deny-tool=write", "--deny-tool=shell"],
+  "review_paths": ["package.json", "*.config.*", "tsconfig*.json", ".gitignore", ".npmrc", ".github/*", "*auth*", "*login*", "*payment*", "*secret*", ".env*"],
+
+  "planner_minutes": 5,
+  "planner_calls": 6,
+  "worker_minutes": 15,
+  "reviewer_minutes": 5,
+  "final_review_minutes": 10,
+  "final_reviews_per_day": 2,
+  "check_minutes": 5,
+  "tries": 2,
+  "total_tries": 4,
+  "tasks_per_run": 5
+}

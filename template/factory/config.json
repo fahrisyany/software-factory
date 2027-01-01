@@ -1,0 +1,40 @@
+{
+  "worker": [
+    "claude", "-p", "--model", "sonnet",
+    "--output-format", "json",
+    "--max-budget-usd", "{usd}",
+    "--permission-mode", "acceptEdits",
+    "--permission-prompts", "none",
+    "--strict-mcp-config",
+    "--allowedTools", "Bash(npm *)", "Bash(bash factory/check.sh)"
+  ],
+  "worker_minutes": 15,
+  "worker_usd": 2,
+
+  "reviewer": [
+    "claude", "-p", "--model", "sonnet",
+    "--output-format", "json",
+    "--max-budget-usd", "{usd}",
+    "--permission-prompts", "none",
+    "--strict-mcp-config",
+    "--tools", "Read,Grep,Glob"
+  ],
+  "reviewer_minutes": 5,
+  "reviewer_usd": 0.5,
+
+  "final_review_minutes": 10,
+  "final_review_usd": 2,
+  "final_reviews_per_day": 2,
+
+  "review": "risky",
+  "review_paths": [
+    "package.json", "*.config.*", "tsconfig*.json", ".gitignore", ".npmrc",
+    ".github/*", "*auth*", "*login*", "*payment*", "*secret*", ".env*"
+  ],
+
+  "check_minutes": 5,
+  "tries": 2,
+  "total_tries": 4,
+  "tasks_per_run": 5,
+  "usd_per_day": 10
+}

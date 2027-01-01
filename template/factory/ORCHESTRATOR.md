@@ -2,18 +2,20 @@
 
 Most users don't need this: `python3 factory/factory.py plan` guides them in their own terminal. Don't
 run that command for them, because the approvals in it are theirs. To plan in a conversation instead,
-follow the steps below. For a web or command-line app, start from `factory/presets/`: copy `check.sh` and
-`try.sh` to `factory/`, `agents.md` into `AGENTS.md`, and `task-001.md` to `tasks/001-setup.md`, replace
-`{name}` and `{node}`, and write the Node version (such as 22) in `.nvmrc`.
+follow the steps below. For a web or command-line app, first run
+`python3 factory/factory.py setup <web|cli> <lean|standard|strict> "<App name>" "<who it's for and what it does>"`. It fills in the checks,
+stack, budget and task 001. Don't change those; plan from task 002.
 
 For Hermes, or any agent that runs the factory with the user. `factory.py` starts the
 workers, keeps time, retries and merges. You plan, and explain results. You don't write code.
 
 1. Agree with the user on what to build and which budget to use: lean, standard or strict.
    Lean uses Sonnet only, up to $3 a day. Standard uses Opus for retries and the final review,
-   up to $10. Strict has Opus review every task and adds a security review, up to $20. Recommend strict for logins, payments or personal data. Set `budget` in
-   `factory/config.json`. Fill in `AGENTS.md`, and the checks in `factory/check.sh`: types, lint,
-   tests, build and `npm audit`, plus one short browser test for a web app. Task 001 sets these up.
+   up to $10. Strict has Opus review every task and adds a security review, up to $20. Recommend
+   strict for logins, payments or personal data. Without `setup`, set `budget` in
+   `factory/config.json`, and fill in `AGENTS.md` and the checks in `factory/check.sh`: types, lint,
+   tests, build and known security problems in packages. Task 001 sets these up. Show the user the
+   checks too, because they decide what gets merged.
 2. Write small tasks in `tasks/`, following `tasks/EXAMPLE.md`. Show them to the user with the
    output of `python3 factory/factory.py estimate`, and STOP until they approve. Then commit.
    If it doesn't fit the budget, propose fewer features, never weaker checks.
@@ -24,7 +26,8 @@ workers, keeps time, retries and merges. You plan, and explain results. You don'
    the cause in plain words. Usually the task needs to be clearer or smaller. Propose the
    new wording, and after approval commit it and run that task again.
    If a worker has a question, show it to the user word for word with its options. The answer is
-   theirs: they can run `python3 factory/factory.py answer` in their own terminal. Don't answer for them.
+   theirs, so STOP until they reply. Then pass on their exact words, which also continues the build:
+   `python3 factory/factory.py answer "<their reply>"`.
    "Paused" means Claude couldn't run, for example at a usage limit. Tell the user the reason,
    and start the factory again only once it is solved.
 6. When every task is done, run `python3 factory/factory.py final-review` once. If it is FAIL,

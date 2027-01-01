@@ -52,7 +52,24 @@ To add something later, run the same command in the project and describe it.
 4. Copy `tasks/EXAMPLE.md` to `tasks/001-something.md` and write your first task.
 5. Commit: `git add -A && git commit -m "First task"`. Workers only see committed files.
 
-Or open Hermes in the folder and say: "Read factory/ORCHESTRATOR.md and help me plan this app."
+For a web or command-line app, `python3 factory/factory.py setup web lean "My app" "What it does"` does steps 2 and 3,
+the stack in step 1, and the first task. Use `cli` for command line, and any budget.
+
+### With Hermes
+If you use [Hermes Agent](https://github.com/NousResearch/hermes-agent), you can plan in a conversation.
+Install the skill once:
+
+    cp -R ~/software-factory/integrations/hermes/software-factory-app ~/.hermes/skills/
+
+Then open a new Hermes session in any folder and say: "Build me a tip calculator with the software
+factory." It creates the project, shows you the plan, runs the factory in the background, and brings you
+the results and the workers' questions.
+
+- The script enforces the caps, checks and reviews here too. But Hermes is only *told* to wait for your
+  approval. In the guided setup, the program itself waits.
+- Hermes' own usage isn't in the factory's caps.
+- Hermes may ask permission for some steps, such as editing `AGENTS.md`.
+- After updating the factory, run the same command again to update the skill.
 
 ## Run it
 
@@ -60,6 +77,7 @@ Or open Hermes in the folder and say: "Read factory/ORCHESTRATOR.md and help me 
 |---|---|
 | `python3 factory/factory.py plan` | Guided: plans new tasks with you, then builds them |
 | `python3 factory/factory.py answer` | Shows a worker's question, saves your answer, and continues |
+| `python3 factory/factory.py setup web lean "My app" "What it does"` | Ready-made files for planning by hand or with Hermes |
 | `bash factory/try.sh` | Starts the app, if it was made with the guided setup |
 | `python3 factory/factory.py estimate` | Shows what the tasks left will probably cost |
 | `python3 factory/factory.py run 001` | Stage 1: runs one task |

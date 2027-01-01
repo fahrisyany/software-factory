@@ -507,6 +507,19 @@ class FactoryTest(unittest.TestCase):
         self.assertClean()
         self.assertIn("No worker is waiting", self.factory("answer")[1])
 
+    def test_answer_given_as_text(self):
+        self.prepare(self.asking(then="echo $RANDOM$RANDOM > good; rm half"), tasks=3)
+        self.factory("run")
+        code, out = self.factory("answer", "blue")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Try the app", out)  # the first task stops, so the user can try the app
+        self.assertEqual([h["result"] for h in self.history()], ["needs you", "done"])
+        self.factory("run")
+        code, out = self.factory("answer", "blue")  # the third task asks too, and isn't answered for the user
+        self.assertEqual(code, 1)
+        self.assertNotIn("[a]nswer now", out)
+        self.assertEqual([h["result"] for h in self.history()][2:], ["needs you", "done", "needs you"])
+
     def test_answer_waits_for_a_reply_and_survives_an_interruption(self):
         self.prepare(self.asking())
         self.factory("run")
@@ -556,6 +569,23 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([h["result"] for h in self.history()], ["needs you", "done"])
         self.assertIn("Try the app before the rest", out)
+
+    def test_setup_without_questions(self):
+        self.planned(self.answer())
+        for bad in (("web", "huge", "X", "Y"), ("java", "lean", "X", "Y"), ("web", "lean", " ", "Y"), ("web", "lean", "X", "")):
+            self.assertIn("Usage", self.factory("setup", *bad)[1])
+        self.assertClean()
+        code, out = self.factory("setup", "cli", "strict", "Word Counter", "It counts words.")
+        self.assertEqual(code, 0, out)
+        agents = (self.app / "AGENTS.md").read_text()
+        self.assertIn("# Word Counter", agents)
+        self.assertIn("It counts words.", agents)
+        self.assertIn("Node 22", agents)
+        self.assertEqual((self.app / ".nvmrc").read_text(), "22\n")
+        self.assertIn('"Word Counter"', (self.app / "tasks/001-set-up-the-project.md").read_text())
+        self.assertIn("strict budget", self.factory("estimate")[1])
+        self.assertIn("already has tasks", self.factory("setup", "cli", "lean", "X", "Y")[1])
+        self.assertIn("Commit your changes", self.factory("run")[1])  # the plan isn't approved yet
 
     def test_bad_task_is_refused(self):
         self.prepare("touch good")

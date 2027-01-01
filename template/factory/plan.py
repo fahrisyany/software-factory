@@ -249,15 +249,43 @@ def show(draft, files, config, new):
     print("\n" + factory.estimate(config, len(files)))
 
 
+def use_preset(kind, node, name, product):
+    """Put the ready-made stack, checks and rules of a web or command-line app in place."""
+    preset = ROOT / "factory/presets" / kind
+    (ROOT / "AGENTS.md").write_text(
+        f"# {one_line(name)}\n\n## Product\n{product.strip()}\n\n"
+        + (preset / "agents.md").read_text().replace("{node}", node))
+    (ROOT / ".nvmrc").write_text(node + "\n")
+    for script in ("check.sh", "try.sh"):
+        shutil.copy(preset / script, ROOT / "factory" / script)
+
+
+def setup(kind, budget, name, product):
+    """For an agent that plans in a conversation: everything ready-made, without any questions."""
+    if kind not in ("web", "cli") or budget not in BUDGETS.values() or not one_line(name) or not one_line(product):
+        raise Stop('Usage: python3 factory/factory.py setup <web|cli> <lean|standard|strict> "App name" '
+                   '"Who it is for and what it does"')
+    if factory.load_tasks():
+        raise Stop("This project already has tasks.")
+    use_preset(kind, pick_node(), name, product)
+    set_budget(budget)
+    first = (ROOT / "factory/presets" / kind / "task-001.md").read_text()
+    (ROOT / "tasks/001-set-up-the-project.md").write_text(first.replace("{name}", one_line(name)))
+    print("Ready: AGENTS.md, factory/check.sh, factory/try.sh, .nvmrc, the budget, and task 001.\n"
+          "Next: write the tasks from 002. Nothing is committed yet.")
+    return True
+
+
 def write_files(draft, new, files):
     """Write the approved plan into the project and commit it."""
     plan, home = draft["plan"], ROOT / "factory"
     if new:
-        head = f"# {one_line(plan['name'])}\n\n## Product\n{plan['product'].strip()}\n\n"
         if draft["kind"] == "other":
+            head = f"# {one_line(plan['name'])}\n\n## Product\n{plan['product'].strip()}\n\n"
             tools = plan["tools"]
             rules = (ROOT / "AGENTS.md").read_text().split("## Rules\n")[1]
             head += f"## Stack\n{tools['stack'].strip()}\n\n## Commands\n{tools['commands'].strip()}\n\n## Rules\n{rules}"
+            (ROOT / "AGENTS.md").write_text(head)
             for name in ("check", "try"):
                 script = tools[f"{name}_script"].strip() + "\n"
                 if not script.startswith("#!"):
@@ -270,12 +298,7 @@ def write_files(draft, new, files):
             with open(ROOT / ".gitignore", "a") as out:
                 out.writelines(one_line(line) + "\n" for line in tools["git_ignore"] if one_line(line))
         else:
-            preset = home / "presets" / draft["kind"]
-            head += (preset / "agents.md").read_text().replace("{node}", draft["node"])
-            (ROOT / ".nvmrc").write_text(draft["node"] + "\n")
-            for name in ("check.sh", "try.sh"):
-                shutil.copy(preset / name, home / name)
-        (ROOT / "AGENTS.md").write_text(head)
+            use_preset(draft["kind"], draft["node"], plan["name"], plan["product"])
     for name, text in files:
         (ROOT / "tasks" / name).write_text(text)
     factory.load_tasks()
@@ -376,7 +399,7 @@ def what_next(question, actions):
         try_app()
 
 
-def answer(show=True):
+def answer(show=True, reply=""):
     """Ask the user a worker's question, save the answer in the task file, and commit it."""
     number = factory.question_waiting()
     if not number:
@@ -386,7 +409,7 @@ def answer(show=True):
         return number  # answered before, but the task hasn't run since
     if show:
         print(f"\nTask {number}, {task['title']}, has a question:\n\n{entry['question']}")
-    reply = one_line(ask_text("\nYour answer? A number or your own words. The worker continues from "
+    reply = one_line(reply) or one_line(ask_text("\nYour answer? A number or your own words. The worker continues from "
                               "where it stopped.\n(Changes to factory/check.sh are yours to make: "
                               "edit it first if your answer needs one)"))
     lines = factory.git("status", "--porcelain").splitlines()
@@ -405,12 +428,12 @@ def answer(show=True):
     return number
 
 
-def build(only=None, answering=False):
+def build(only=None, answering=False, reply=""):
     """Run tasks, and ask the user each time a worker has a question. Returns False if it stopped."""
     show = True
     while True:
         if answering:
-            ok = factory.run(answer(show))
+            ok = factory.run(answer(show, reply))
         else:
             ok = factory.run(only)
         if ok:
@@ -418,18 +441,21 @@ def build(only=None, answering=False):
                 return True
             answering = False  # the question is settled, so carry on with the rest
             continue
-        if not factory.question_waiting():
+        if not factory.question_waiting() or reply:
             return False
         if choose("\n[a]nswer now   [q]uit", ["a", "q"]) == "q":
             return False
         answering, show = True, False  # the question was just printed
 
 
-def answer_and_build():
+def answer_and_build(reply=""):
     first = factory.question_waiting()
     done = len(factory.load_tasks()) - len(factory.tasks_left())
     # The first task of a project stops afterwards, so the user can try the app.
-    return build(only=first if done == 0 else None, answering=True)
+    ok = build(only=first if done == 0 else None, answering=True, reply=reply)
+    if ok and factory.tasks_left():
+        print("\nTry the app: bash factory/try.sh\nThen continue with: python3 factory/factory.py run")
+    return ok
 
 
 def guided():

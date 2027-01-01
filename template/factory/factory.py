@@ -6,6 +6,7 @@
   python3 factory/factory.py run 001     run one task (stage 1)
   python3 factory/factory.py run         run the next tasks in order (stage 2)
   python3 factory/factory.py final-review     review the whole app once every task is done
+  python3 factory/factory.py setup web lean "App name" "What it does"   ready-made files, for planning by hand
   python3 factory/factory.py estimate   what the tasks left will probably cost
   python3 factory/factory.py status      show every task, its time and its tries
 
@@ -668,9 +669,12 @@ def main():
         elif args == ["plan"]:
             import plan
             ok = plan.guided()
-        elif args == ["answer"]:
+        elif args[:1] == ["answer"] and len(args) <= 2:
             import plan
-            ok = plan.answer_and_build()
+            ok = plan.answer_and_build(*args[1:])
+        elif args[:1] == ["setup"] and len(args) == 5:
+            import plan
+            ok = plan.setup(*args[1:])
         elif args == ["estimate"]:
             ok = show_estimate()
         elif args == ["final-review"]:

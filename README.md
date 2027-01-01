@@ -71,6 +71,18 @@ the results and the workers' questions.
 - Hermes may ask permission for some steps, such as editing `AGENTS.md`.
 - After updating the factory, run the same command again to update the skill.
 
+### As a team in Herdr
+In the [Herdr](https://herdr.dev) desktop app, `herdr/factory-space` opens a space with an Opus
+orchestrator and a Planner, Builder, Tester and Reviewer, each a Claude Code session in its own tab:
+
+    ln -s ~/software-factory/herdr/factory-space ~/.local/bin/factory-space
+    factory-space ~/my-app
+
+You talk to the Orchestrator. Run the same command again to return to the space or restart a worker
+that stopped. Models and permissions are in `herdr/team.json`, instructions in `herdr/roles/`.
+This doesn't use `factory.py`, so **its spending caps, retry limits and merge gates don't apply**: the
+orchestrator is only told to stop for your approval.
+
 ## GitHub Copilot
 Workers can run with Copilot CLI instead of Claude Code:
 

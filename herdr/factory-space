@@ -52,12 +52,24 @@ def trusted(folder):
     return bool(projects.get(str(folder), {}).get("hasTrustDialogAccepted"))
 
 
+def last_used(project):
+    times = [f.stat().st_mtime for f in (project / ".git/index", project / ".git/logs/HEAD") if f.exists()]
+    return max(times, default=0)
+
+
 def choose():
-    found = sorted((p.parent for p in Path.home().glob("[!.]*/.git") if p.parent != HERE.parent),
-                   key=lambda p: p.stat().st_mtime, reverse=True)[:9]
+    # Projects in the home folder, or one level down such as ~/Developer/app. The skipped folders
+    # would make macOS ask for permission.
+    skip = {"Library", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public"}
+    found = []
+    for top in Path.home().glob("[!.]*"):
+        if top.name in skip or not top.is_dir():
+            continue
+        found += [top] if (top / ".git").exists() else [p.parent for p in top.glob("[!.]*/.git")]
+    found = sorted((p for p in found if p != HERE.parent), key=last_used, reverse=True)[:15]
     print("Software factory\n")
     for number, folder in enumerate(found, 1):
-        print(f"  {number}  {folder.name}")
+        print(f"  {number:2}  ~/{folder.relative_to(Path.home())}")
     answer = input("\nChoose a number, or type a new project name or a folder path: ").strip()
     if not answer:
         sys.exit("Nothing chosen.")

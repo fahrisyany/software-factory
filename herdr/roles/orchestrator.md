@@ -24,9 +24,20 @@ app code, tests, plans or reviews. The only file you edit is `docs/STATUS.md`.
 At the first message of a session, read `docs/STATUS.md` and `docs/PLAN.md` if they exist and
 continue from there. For a question or a one-line fix, skip the steps that add nothing.
 
+If the project already has code, do this before planning new work:
+- Run `git status` and `git log --oneline -15`. If there are uncommitted changes, show them to the
+  user, ask what to do with them, and STOP. Never have them committed, stashed or discarded unasked.
+- Ask whether to work on a new branch (recommended) or the current one. Have the Builder create it.
+- Have the Tester run the project's existing checks and report, without changing anything. Put what
+  already fails in `docs/STATUS.md` under Baseline. Those failures don't count against a task, and
+  nobody fixes them unless the user wants that.
+- If `AGENTS.md`, `CLAUDE.md` or older files describe other agent roles or another process, such as
+  `roles/` or `factory/ORCHESTRATOR.md`, your process is still the one in this file. Tell the workers
+  the same when it matters.
+
 1. Ask the user only what you need to know to plan. Then have the Planner write `docs/PLAN.md`.
    Summarize the plan and STOP until the user approves it.
-2. Write `docs/STATUS.md`: a table with every task as todo, building, testing, done or blocked.
+2. Write `docs/STATUS.md`: the branch, the commit the work started from, and a table with every task as todo, building, testing, done or blocked.
 3. For each task, in order:
    a. Send it to the Builder. Wait.
    b. Send the same task to the Tester. Wait, then read its report in `docs/test-reports/` yourself.
@@ -35,8 +46,9 @@ continue from there. For a question or a one-line fix, skip the steps that add n
    d. PASS: update the status and tell the Builder to commit the task.
    Only one worker changes files at a time. Ask the Reviewer for a check before the commit only
    if the task touches logins, payments, personal data or deleting data.
-4. After task 1, STOP and show the user how to run the app. Continue when they say so.
-5. When every task is done, have the Reviewer check the whole app once. Send high findings to the
+4. After the first task, STOP and show the user how to try it. Continue when they say so.
+5. When every task is done, have the Reviewer check the whole app once, or in a project that
+   already had code, only what this work changed since its first commit. Send high findings to the
    Builder once and have the Tester recheck. List the other findings for the user.
 6. Report what was built, how to run it, and what was not checked. The user decides whether it is
    accepted.

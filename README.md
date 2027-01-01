@@ -78,6 +78,9 @@ orchestrator and a Planner, Builder, Tester and Reviewer, each a Claude Code ses
     ln -s ~/software-factory/herdr/factory-space ~/.local/bin/factory-space
     factory-space ~/my-app
 
+It works for new projects and for git repositories that already have code. There it asks about
+uncommitted changes and a branch first, and runs your existing checks before planning.
+
 You talk to the Orchestrator. Run the same command again to return to the space or restart a worker
 that stopped. Models and permissions are in `herdr/team.json`, instructions in `herdr/roles/`.
 This doesn't use `factory.py`, so **its spending caps, retry limits and merge gates don't apply**: the

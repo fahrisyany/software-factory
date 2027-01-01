@@ -4,6 +4,7 @@
   "budgets": {
     "lean": {
       "usd_per_day": 3, "worker_usd": 0.8, "reviewer_usd": 0.25, "final_review_usd": 0.5,
+      "planner_usd": 0.5, "planner_model": "sonnet",
       "worker_model": "sonnet", "risky_worker_model": "sonnet", "retry_model": "sonnet",
       "reviewer_model": "sonnet", "final_model": "sonnet",
       "review": "risky", "security_review": false,
@@ -11,6 +12,7 @@
     },
     "standard": {
       "usd_per_day": 10, "worker_usd": 2, "reviewer_usd": 0.5, "final_review_usd": 2,
+      "planner_usd": 1, "planner_model": "opus",
       "worker_model": "sonnet", "risky_worker_model": "sonnet", "retry_model": "opus",
       "reviewer_model": "sonnet", "final_model": "opus",
       "review": "risky", "security_review": false,
@@ -18,6 +20,7 @@
     },
     "strict": {
       "usd_per_day": 20, "worker_usd": 3, "reviewer_usd": 1, "final_review_usd": 2,
+      "planner_usd": 1, "planner_model": "opus",
       "worker_model": "sonnet", "risky_worker_model": "opus", "retry_model": "opus",
       "reviewer_model": "opus", "final_model": "opus",
       "review": "always", "security_review": true,
@@ -42,11 +45,22 @@
     "--strict-mcp-config",
     "--tools", "Read,Grep,Glob"
   ],
+  "planner": [
+    "claude", "-p", "--model", "{model}",
+    "--output-format", "json",
+    "--json-schema", "{schema}",
+    "--max-budget-usd", "{usd}",
+    "--permission-prompts", "none",
+    "--strict-mcp-config",
+    "--tools", "Read,Grep,Glob"
+  ],
   "review_paths": [
     "package.json", "*.config.*", "tsconfig*.json", ".gitignore", ".npmrc",
     ".github/*", "*auth*", "*login*", "*payment*", "*secret*", ".env*"
   ],
 
+  "planner_minutes": 5,
+  "planner_calls": 6,
   "worker_minutes": 15,
   "reviewer_minutes": 5,
   "final_review_minutes": 10,

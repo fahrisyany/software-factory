@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The factory loop: task -> worker -> checks -> review if risky -> merge, all capped.
 
+  python3 factory/factory.py plan        describe what you want, approve the tasks, and build them
   python3 factory/factory.py run 001     run one task (stage 1)
   python3 factory/factory.py run         run the next tasks in order (stage 2)
   python3 factory/factory.py final-review     review the whole app once every task is done
@@ -47,7 +48,8 @@ MAX_DIFF = 200_000  # characters; a bigger change is too big to review well
 CEILINGS = {"worker_minutes": 30, "reviewer_minutes": 15, "check_minutes": 15,
             "tries": 3, "total_tries": 6, "tasks_per_run": 10,
             "worker_usd": 5, "reviewer_usd": 2, "usd_per_day": 30,
-            "final_review_minutes": 20, "final_review_usd": 5, "final_reviews_per_day": 3}
+            "final_review_minutes": 20, "final_review_usd": 5, "final_reviews_per_day": 3,
+            "planner_minutes": 15, "planner_usd": 3, "planner_calls": 10}
 
 
 class Stop(Exception):
@@ -97,10 +99,11 @@ def load_config():
         value = config.get(name)
         if type(value) not in (int, float) or not 0 < value <= highest:
             raise Stop(f"config.json: {name} must be above 0 and at most {highest}.")
-    for name in ("tries", "total_tries", "tasks_per_run", "final_reviews_per_day"):
+    for name in ("tries", "total_tries", "tasks_per_run", "final_reviews_per_day",
+                 "planner_calls"):
         if type(config[name]) is not int:
             raise Stop(f"config.json: {name} must be a whole number.")
-    for name in ("worker", "reviewer"):
+    for name in ("worker", "reviewer", "planner"):
         if "{usd}" not in config.get(name, []):
             raise Stop(f"config.json: {name} needs a spending cap: --max-budget-usd {{usd}}")
         if "{model}" not in config[name]:
@@ -112,7 +115,7 @@ def load_config():
     if type(config.get("security_review")) is not bool:
         raise Stop("config.json: security_review must be true or false.")
     for name in ("worker_model", "risky_worker_model", "retry_model", "reviewer_model",
-                 "final_model", "guess_task_usd", "guess_final_usd"):
+                 "final_model", "planner_model", "guess_task_usd", "guess_final_usd"):
         if not config.get(name):
             raise Stop(f"config.json: {name} is missing.")
     if needed("worker", config) > config["usd_per_day"]:
@@ -193,13 +196,26 @@ def latest_results():
     return {entry["task"]: entry for entry in load_history()}
 
 
+def project_env(cwd):
+    """The environment for workers and checks, with the Node version in .nvmrc if there is one."""
+    env = dict(os.environ)
+    if (Path(cwd) / ".nvmrc").exists():
+        found = subprocess.run(["bash", "-c", 'source "$1" && printf %s "$PATH"', "-",
+                                str(ROOT / "factory/use-node.sh")],
+                               cwd=cwd, text=True, capture_output=True)
+        if found.returncode:
+            raise Stop(found.stderr.strip())
+        env["PATH"] = found.stdout
+    return env
+
+
 def run_limited(argv, cwd, minutes, log, stdin=""):
     """Run a command, write its output to log, and stop it and its children on time.
 
     Returns the exit code, or None if it ran out of time.
     """
     with open(log, "w") as out:
-        process = subprocess.Popen(argv, cwd=cwd, text=True, stdin=subprocess.PIPE,
+        process = subprocess.Popen(argv, cwd=cwd, env=project_env(cwd), text=True, stdin=subprocess.PIPE,
                                    stdout=out, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         try:
@@ -220,7 +236,7 @@ def tail(log, lines=60):
 
 
 def run_agent(kind, work, log, prompt, config, model):
-    """Run a worker or reviewer under its caps. Returns (exit code, what it said, outage).
+    """Run a worker, reviewer or planner under its caps. Returns (exit code, what it said, outage).
 
     An outage is Claude failing to run, such as a usage limit or a lost connection.
     Reaching a cap is not an outage.
@@ -228,7 +244,7 @@ def run_agent(kind, work, log, prompt, config, model):
     cap = config[f"{kind}_usd"]
     record_spending(cap)  # count the whole cap first, in case this is interrupted
     values = {"{usd}": str(cap), "{model}": model}
-    command = config["worker" if kind == "worker" else "reviewer"]
+    command = config[kind if kind in ("worker", "planner") else "reviewer"]
     argv = [values.get(part, part) for part in command]
     code = run_limited(argv, work, config[f"{kind}_minutes"], log, prompt)
     said = log.read_text(errors="replace")
@@ -241,6 +257,8 @@ def run_agent(kind, work, log, prompt, config, model):
         if isinstance(data, dict) and "total_cost_usd" in data:
             record_spending(data["total_cost_usd"] - cap)  # now the real cost is known
             outage = outage and not str(data.get("subtype")).startswith("error_max")
+            if data.get("structured_output") is not None:
+                data["result"] = json.dumps(data["structured_output"], ensure_ascii=False)
             said = data.get("result") or f"{data.get('subtype')}: {data.get('errors')}"
             log.write_text(f"{said}\n\n[${data['total_cost_usd']:.2f}]\n")
     return code, said.strip(), outage
@@ -464,15 +482,26 @@ def run_task(task, config):
     return False
 
 
-def start():
-    """Shared start of every run. Returns (lock, config, tasks); keep the lock."""
-    config = load_config()
+def take_lock():
+    """Make sure only one factory runs in this project. Keep the result, or close it to release."""
     (DATA / "logs").mkdir(parents=True, exist_ok=True)
     lock = open(DATA / "lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise Stop("The factory is already running in this project.")
+    return lock
+
+
+def tasks_left():
+    results = latest_results()
+    return [n for n in load_tasks() if results.get(n, {}).get("result") != "done"]
+
+
+def start():
+    """Shared start of every run. Returns (lock, config, tasks); keep the lock."""
+    config = load_config()
+    lock = take_lock()
     tasks = load_tasks()
     if git("status", "--porcelain"):
         raise Stop("Commit your changes first. Workers only see committed files.")
@@ -482,8 +511,7 @@ def start():
 def final_review():
     """One review of the whole app, after every task is done. Returns True for PASS."""
     lock, config, tasks = start()
-    results = latest_results()
-    left = [n for n in tasks if results.get(n, {}).get("result") != "done"]
+    left = tasks_left()
     if left or not tasks:
         raise Stop("Finish every task first. Not done: " + (", ".join(left) or "no tasks yet"))
     head = git("rev-parse", "HEAD")
@@ -547,7 +575,7 @@ def run(only):
         print(estimate(config, 1), flush=True)
         return run_task(tasks[only], config)
 
-    todo = [n for n in tasks if results.get(n, {}).get("result") != "done"]
+    todo = tasks_left()
     if not todo:
         print("Every task is done. Next: python3 factory/factory.py final-review")
         return True
@@ -565,10 +593,7 @@ def run(only):
 
 
 def show_estimate():
-    config = load_config()
-    results = latest_results()
-    todo = [n for n in load_tasks() if results.get(n, {}).get("result") != "done"]
-    print(estimate(config, len(todo)))
+    print(estimate(load_config(), len(tasks_left())))
     return True
 
 
@@ -600,6 +625,9 @@ def main():
     try:
         if args == ["status"]:
             ok = status()
+        elif args == ["plan"]:
+            import plan
+            ok = plan.guided()
         elif args == ["estimate"]:
             ok = show_estimate()
         elif args == ["final-review"]:
@@ -612,8 +640,12 @@ def main():
     except Stop as problem:
         print(problem, file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
+    sys.modules["factory"] = sys.modules["__main__"]  # plan.py uses this same module
     sys.exit(main())

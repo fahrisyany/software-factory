@@ -7,14 +7,14 @@ A starter template for building an app with AI workers in a loop:
                   +---- one retry ------+--------------+--> still failing: asks you
 
 `factory.py` is a plain script, so time limits, retries and checks always apply. AI is used
-for planning (you and Hermes) and for writing code (one fresh Claude Code worker per task).
+for planning, for writing code (one fresh Claude Code worker per task) and for reviews.
 
 ## Requirements
 - **[Claude Code](https://code.claude.com/docs)**, signed in, with access to Sonnet. The `standard` and
   `strict` budgets also use Opus. Tested with version 2.1.358.
 - **Python 3.9 or newer.** No extra Python packages.
 - **git**, with your name and email set, and **bash**.
-- **Your app's own tools**, such as Node for a web app.
+- **Your app's own tools**, such as Node for a web app. With nvm, the right installed version is picked for you.
 - **Optional:** [Hermes Agent](https://github.com/NousResearch/hermes-agent), or another agent, to help you plan.
 
 Tested only on macOS. Linux should work. Windows needs WSL, because the script uses Unix features.
@@ -24,21 +24,42 @@ Tested only on macOS. Linux should work. Windows needs WSL, because the script u
 ## Start a project
 
     ~/software-factory/new-project.sh ~/my-app
-    cd ~/my-app
 
+Then just answer:
+1. **What do you want to build?** A sentence or two.
+2. **What kind of app?** Web app, command line, or something else.
+3. **Which budget?** Lean, standard or strict (see below).
+
+A planner asks up to three short questions if something is unclear, then shows the tasks, what it
+assumed, what it left out and the probable cost. You can approve, ask for changes or read the details.
+**Nothing is built until you approve.** After the first task it stops, so you can try the app before
+the rest is built. If you quit, your plan is saved: `python3 factory/factory.py plan` continues it.
+
+To add something later, run the same command in the project and describe it.
+
+| Kind | You get | Needs |
+|---|---|---|
+| Web app | Vite, React, TypeScript, and tested checks including a real browser | Node 22.13 or newer, in an even version such as 22 or 24 |
+| Command line | TypeScript, and tested checks | The same |
+| Something else | The planner proposes the tools and the checks. **Read the checks before you approve:** they decide what gets merged | Whatever the plan lists |
+
+### Without the guided setup
+`new-project.sh --manual ~/my-app` only copies the template:
 1. Fill in `AGENTS.md`: what the app is and which tools it uses.
-2. Put your real checks in `factory/check.sh`. Every task fails until you do.
-3. Choose a budget in `factory/config.json`: `lean`, `standard` or `strict` (see below).
+2. Put your real checks in `factory/check.sh`, or copy them from `factory/presets/`. Every task fails
+   until you do.
+3. Choose a budget in `factory/config.json`.
 4. Copy `tasks/EXAMPLE.md` to `tasks/001-something.md` and write your first task.
 5. Commit: `git add -A && git commit -m "First task"`. Workers only see committed files.
 
-Or open Hermes in the folder and say:
-"Read factory/ORCHESTRATOR.md and help me plan this app."
+Or open Hermes in the folder and say: "Read factory/ORCHESTRATOR.md and help me plan this app."
 
 ## Run it
 
 | Command | What it does |
 |---|---|
+| `python3 factory/factory.py plan` | Guided: plans new tasks with you, then builds them |
+| `bash factory/try.sh` | Starts the app, if it was made with the guided setup |
 | `python3 factory/factory.py estimate` | Shows what the tasks left will probably cost |
 | `python3 factory/factory.py run 001` | Stage 1: runs one task |
 | `python3 factory/factory.py run` | Stage 2: runs the next tasks in order, up to 5 |
@@ -60,6 +81,7 @@ Set `"budget"` in `factory/config.json` to one of these:
 | Good for | Small apps, tight limits | Most apps | Logins, payments, personal data |
 | Spending per day | $3 | $10 | $20 |
 | Worker | Sonnet | Sonnet | Sonnet; Opus for tasks with `Review: yes` |
+| Planner | Sonnet | Opus | Opus |
 | After a failed try | Sonnet | Opus | Opus |
 | Task review | Risky changes, Sonnet | Risky changes, Sonnet | Every task, Opus |
 | Final review | Sonnet | Opus | Opus, plus a separate security review |
@@ -71,7 +93,8 @@ every budget. If the plan doesn't fit, leave out a feature.
   as a guess from one small web app, then uses your own finished tasks.
 - **Kept for the final review:** workers stop early enough each day to leave money for it. So a run can
   stop before the whole cap is used.
-- **Not counted:** the planning agent (Hermes). Start a new session for each batch of tasks, because
+- **Planning counts too:** the guided planner has its own cap, and is part of the daily cap.
+- **Not counted:** Hermes, or another agent you plan with. Start a new session for each batch of tasks, because
   long conversations cost more with every message.
 
 The dollars are API prices, used as a measure. On a Claude plan you aren't billed them; they
@@ -99,6 +122,7 @@ payments, have a person check the security too.
 | Cap | Lean | Standard | Strict | Highest allowed |
 |---|---|---|---|---|
 | Spending per day | $3 | $10 | $20 | $30 |
+| One planner call | $0.50 | $1 | $1 | $3 |
 | One worker | $0.80 | $2 | $3 | $5 |
 | One task review | $0.25 | $0.50 | $1 | $2 |
 | One final or security review | $0.50 | $2 | $2 | $5 |
@@ -108,6 +132,8 @@ payments, have a person check the security too.
 | Tries per run (`tries`) | 2 | 3 |
 | Tries per task, ever (`total_tries`) | 4 | 6 |
 | Tasks per run | 5 | 10 |
+| Planner calls per plan | 6 | 10 |
+| Planner time, each call | 5 min | 15 min |
 | Worker time | 15 min | 30 min |
 | Task review time | 5 min | 15 min |
 | Final review time, each | 10 min | 20 min |

@@ -1,5 +1,11 @@
 # Orchestrator
 
+Most users don't need this: `python3 factory/factory.py plan` guides them in their own terminal. Don't
+run that command for them, because the approvals in it are theirs. To plan in a conversation instead,
+follow the steps below. For a web or command-line app, start from `factory/presets/`: copy `check.sh` and
+`try.sh` to `factory/`, `agents.md` into `AGENTS.md`, and `task-001.md` to `tasks/001-setup.md`, replace
+`{name}` and `{node}`, and write the Node version (such as 22) in `.nvmrc`.
+
 For Hermes, or any agent that runs the factory with the user. `factory.py` starts the
 workers, keeps time, retries and merges. You plan, and explain results. You don't write code.
 

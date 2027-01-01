@@ -23,7 +23,7 @@ class FactoryTest(unittest.TestCase):
         for who in ("AUTHOR", "COMMITTER"):
             self.env[f"GIT_{who}_NAME"] = "Test"
             self.env[f"GIT_{who}_EMAIL"] = "test@example.com"
-        self.sh(str(HERE / "new-project.sh"), str(self.app), cwd=self.base)
+        self.sh(str(HERE / "new-project.sh"), "--manual", str(self.app), cwd=self.base)
 
     def sh(self, *argv, cwd=None):
         return subprocess.run(argv, cwd=cwd or self.app, env=self.env, text=True,
@@ -44,9 +44,9 @@ class FactoryTest(unittest.TestCase):
         self.sh("git", "add", "-A")
         self.sh("git", "commit", "-qm", "setup")
 
-    def factory(self, *args):
+    def factory(self, *args, typed=""):
         done = subprocess.run([sys.executable, "factory/factory.py", *args], cwd=self.app,
-                              env=self.env, text=True, capture_output=True, timeout=60)
+                              env=self.env, text=True, capture_output=True, timeout=60, input=typed)
         return done.returncode, done.stdout + done.stderr
 
     def history(self):
@@ -373,13 +373,125 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.reviewed(), [])
 
+    def answer(self, tasks=1, **extra):
+        item = {"title": "Do a thing", "description": "Do it.", "done_when": ["1 gives 2"],
+                "not_included": "", "review": False}
+        plan = {"questions": [], "assumptions": ["One user"], "left_out": ["Accounts"], "name": "My App",
+                "product": "It helps.", "tasks": [dict(item, title=f"Thing {n}") for n in range(tasks)]}
+        return json.dumps({"total_cost_usd": 0.01, "structured_output": {**plan, **extra}})
+
+    def planned(self, *answers, **settings):
+        """Set up a fake planner that gives these answers in turn, and a fake worker."""
+        for n, text in enumerate(answers, 1):
+            (self.base / f"answer{n}").write_text(text)
+        count = self.base / "count"
+        script = (f"echo x >> {count}; n=$(wc -l < {count} | tr -d ' '); cat > {self.base}/prompt$n; "
+                  f"cat {self.base}/answer$n")
+        nvm = self.base / ".nvm/versions/node/v22.14.0/bin"
+        nvm.mkdir(parents=True, exist_ok=True)
+        (nvm / "node").write_text("#!/bin/sh\necho v22.14.0\n")
+        (nvm / "node").chmod(0o755)
+        self.prepare("cat > seen; node -v > node; echo $RANDOM$RANDOM > n", tasks=0, check=None, settings={
+            "planner": ["bash", "-c", script, "{usd}", "{model}", "{schema}"], **settings})
+        for kind in ("web", "cli"):
+            (self.app / f"factory/presets/{kind}/check.sh").write_text("test -f seen")
+            (self.app / f"factory/presets/{kind}/try.sh").write_text("echo TRYING")
+        self.sh("git", "commit", "--allow-empty", "-qam", "fake checks")
+
+    def test_guided_setup_from_idea_to_final_review(self):
+        self.planned(self.answer(2))
+        code, out = self.factory("plan", typed="A tip app\n1\n1\nv\na\nt\nc\nf\n")
+        self.assertEqual(code, 0, out)
+        for text in ("001  Set up the project", "003  Thing 1", "lean budget: 3 x", "One user", "Accounts",
+                     "--- 002-thing-0.md ---", "TRYING", "# Final review"):
+            self.assertIn(text, out)
+        self.assertEqual([h["result"] for h in self.history()], ["done"] * 3)
+        self.assertIn('heading "My App"', (self.app / "tasks/001-set-up-the-project.md").read_text())
+        agents = (self.app / "AGENTS.md").read_text()
+        self.assertIn("It helps.", agents)
+        self.assertIn("Node 22", agents)
+        self.assertEqual((self.app / "node").read_text(), "v22.14.0\n")  # workers get the right Node
+        self.assertIn("A tip app", (self.base / "prompt1").read_text())
+        self.assertFalse((self.app / ".factory/plan.json").exists())
+        self.assertClean()
+
+    def test_nothing_is_built_without_approval_and_the_plan_is_kept(self):
+        self.planned(self.answer(), self.answer(name="Second"))
+        before = self.sh("git", "rev-parse", "HEAD")
+        code, out = self.factory("plan", typed="An app\n2\n2\nq\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sh("git", "rev-parse", "HEAD"), before)
+        self.assertFalse((self.app / ".factory/history.jsonl").exists())
+        code, out = self.factory("plan", typed="y\nc\nCall it Second\na\nq\n")  # no questions again
+        self.assertEqual(code, 0, out)
+        self.assertIn("Call it Second", (self.base / "prompt2").read_text())
+        self.assertEqual(len(self.history()), 1)  # stops after the first task
+        self.assertIn("# Second", (self.app / "AGENTS.md").read_text())
+
+    def test_closing_the_terminal_builds_nothing(self):
+        self.planned(self.answer())
+        code, out = self.factory("plan", typed="An app\n1\n1\n")
+        self.assertEqual(code, 1)
+        self.assertIn("Continue with", out)
+        self.assertFalse((self.app / ".factory/history.jsonl").exists())
+
+    def test_planner_questions_are_asked_once(self):
+        question = self.answer(0, questions=[{"question": "Which money?", "options": ["Rupiah", "Euro"]}])
+        self.planned(question, self.answer())
+        code, out = self.factory("plan", typed="An app\n1\n1\n1\nq\n")
+        self.assertEqual(code, 0, out)
+        prompt = (self.base / "prompt2").read_text()
+        self.assertIn("Which money? Rupiah", prompt)
+        self.assertIn("Don't ask questions now", prompt)
+
+    def test_something_else_uses_approved_checks_and_programs(self):
+        tools = {"stack": "Python", "commands": "- python3 app.py", "check_script": "set -euo pipefail\ntest -f seen",
+                 "try_script": "echo HI", "worker_programs": ["python3"], "git_ignore": ["*.pyc"]}
+        bad = self.answer(tools={**tools, "worker_programs": ["bash"]})
+        self.planned(bad, self.answer(tools=tools), worker=["bash", "-c", "cat > seen; exit 0", "{usd}", "{model}",
+                                                            "Bash(npm *)", "Bash(bash factory/check.sh)"])
+        code, out = self.factory("plan", typed="A script\n3\n1\na\nq\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("may not contain bash", out)
+        self.assertIn("    test -f seen", out)  # the checks are shown before approval
+        config = (self.app / "factory/config.json").read_text()
+        self.assertIn("Bash(python3 *)", config)
+        self.assertNotIn("Bash(npm *)", config)
+        self.assertIn("*.pyc", (self.app / ".gitignore").read_text())
+        self.assertIn("Report what you ran", (self.app / "AGENTS.md").read_text())
+
+    def test_planner_is_capped(self):
+        self.planned(*[self.answer(0)] * 4, planner_calls=3)
+        code, out = self.factory("plan", typed="An app\n1\n1\n")
+        self.assertEqual(code, 1)
+        self.assertIn("used all 3", out)
+        self.assertEqual(len((self.base / "count").read_text().split()), 3)
+        self.planned(self.answer(), planner_usd=3, usd_per_day=3.51)
+        self.assertIn("spending cap", self.factory("plan", typed="n\nAn app\n1\n1\n")[1])
+
+    def test_planning_more_later(self):
+        self.planned(self.answer(), self.answer(tasks=2))
+        self.factory("plan", typed="An app\n1\n1\na\nc\nq\n")
+        code, out = self.factory("plan", typed="Add export\na\nq\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("003  Thing 0", out)
+        self.assertIn("001: # Set up the project", (self.base / "prompt2").read_text())
+        self.assertEqual(len(self.history()), 4)
+
+    def test_missing_node_is_explained(self):
+        self.planned(self.answer())
+        (self.base / ".nvm/versions/node/v22.14.0").rename(self.base / ".nvm/versions/node/v21.0.0")
+        self.env["PATH"] = f"{self.base}/.nvm/versions/node/v21.0.0/bin:" + self.env["PATH"]
+        (self.base / ".nvm/versions/node/v21.0.0/bin/node").write_text("#!/bin/sh\necho v21.0.0\n")
+        self.assertIn("needs Node 22.13", self.factory("plan", typed="An app\n1\n")[1])
+
     def test_bad_task_is_refused(self):
         self.prepare("touch good")
         (self.app / "tasks/002-vague.md").write_text("# Make it nice\n")
         self.assertIn("Done when", self.factory("run")[1])
 
     def test_new_project_refuses_an_existing_folder(self):
-        done = subprocess.run([str(HERE / "new-project.sh"), str(self.app)], env=self.env,
+        done = subprocess.run([str(HERE / "new-project.sh"), "--manual", str(self.app)], env=self.env,
                               capture_output=True)
         self.assertEqual(done.returncode, 1)
 

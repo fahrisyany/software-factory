@@ -1,6 +1,32 @@
 {
+  "budget": "standard",
+
+  "budgets": {
+    "lean": {
+      "usd_per_day": 3, "worker_usd": 0.8, "reviewer_usd": 0.25, "final_review_usd": 0.5,
+      "worker_model": "sonnet", "risky_worker_model": "sonnet", "retry_model": "sonnet",
+      "reviewer_model": "sonnet", "final_model": "sonnet",
+      "review": "risky", "security_review": false,
+      "guess_task_usd": 0.41, "guess_final_usd": 0.19
+    },
+    "standard": {
+      "usd_per_day": 10, "worker_usd": 2, "reviewer_usd": 0.5, "final_review_usd": 2,
+      "worker_model": "sonnet", "risky_worker_model": "sonnet", "retry_model": "opus",
+      "reviewer_model": "sonnet", "final_model": "opus",
+      "review": "risky", "security_review": false,
+      "guess_task_usd": 0.41, "guess_final_usd": 0.38
+    },
+    "strict": {
+      "usd_per_day": 20, "worker_usd": 3, "reviewer_usd": 1, "final_review_usd": 2,
+      "worker_model": "sonnet", "risky_worker_model": "opus", "retry_model": "opus",
+      "reviewer_model": "opus", "final_model": "opus",
+      "review": "always", "security_review": true,
+      "guess_task_usd": 0.6, "guess_final_usd": 0.76
+    }
+  },
+
   "worker": [
-    "claude", "-p", "--model", "sonnet",
+    "claude", "-p", "--model", "{model}",
     "--output-format", "json",
     "--max-budget-usd", "{usd}",
     "--permission-mode", "acceptEdits",
@@ -8,33 +34,25 @@
     "--strict-mcp-config",
     "--allowedTools", "Bash(npm *)", "Bash(bash factory/check.sh)"
   ],
-  "worker_minutes": 15,
-  "worker_usd": 2,
-
   "reviewer": [
-    "claude", "-p", "--model", "sonnet",
+    "claude", "-p", "--model", "{model}",
     "--output-format", "json",
     "--max-budget-usd", "{usd}",
     "--permission-prompts", "none",
     "--strict-mcp-config",
     "--tools", "Read,Grep,Glob"
   ],
-  "reviewer_minutes": 5,
-  "reviewer_usd": 0.5,
-
-  "final_review_minutes": 10,
-  "final_review_usd": 2,
-  "final_reviews_per_day": 2,
-
-  "review": "risky",
   "review_paths": [
     "package.json", "*.config.*", "tsconfig*.json", ".gitignore", ".npmrc",
     ".github/*", "*auth*", "*login*", "*payment*", "*secret*", ".env*"
   ],
 
+  "worker_minutes": 15,
+  "reviewer_minutes": 5,
+  "final_review_minutes": 10,
+  "final_reviews_per_day": 2,
   "check_minutes": 5,
   "tries": 2,
   "total_tries": 4,
-  "tasks_per_run": 5,
-  "usd_per_day": 10
+  "tasks_per_run": 5
 }

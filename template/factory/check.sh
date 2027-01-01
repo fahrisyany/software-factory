@@ -12,5 +12,11 @@ exit 1
 # export PATH="$HOME/.nvm/versions/node/v22.14.0/bin:$PATH"
 # npm ci
 # npm run typecheck
+# npm run lint
 # npm test
 # npm run build
+# npm audit --omit=dev --audit-level=high   # known security problems in what you ship
+#
+# For a web app, one short test in a real browser. It needs @playwright/test.
+# npx playwright install chromium           # does nothing if it's already there
+# npm run test:e2e

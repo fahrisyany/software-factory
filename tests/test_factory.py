@@ -35,8 +35,9 @@ class FactoryTest(unittest.TestCase):
             (self.app / f"tasks/{n:03}-t.md").write_text(TASK.format(n))
         config = self.app / "factory/config.json"
         config.write_text(json.dumps({**json.loads(config.read_text()),
-                                      "worker": ["bash", "-c", worker, "{usd}"],
-                                      "reviewer": ["bash", "-c", review, "{usd}"],
+                                      "usd_per_day": 30,
+                                      "worker": ["bash", "-c", worker, "{usd}", "{model}"],
+                                      "reviewer": ["bash", "-c", review, "{usd}", "{model}"],
                                       **limits, **(settings or {})}))
         if check:
             (self.app / "factory/check.sh").write_text(check)
@@ -263,8 +264,8 @@ class FactoryTest(unittest.TestCase):
                 self.assertFalse((self.app / "good").exists())
 
     def test_daily_spending_cap(self):
-        self.prepare("touch good; echo $RANDOM$RANDOM > n", tasks=3, worker_usd=2, usd_per_day=5)
-        code, out = self.factory("run")  # unknown cost counts as the full cap: 2 + 2
+        self.prepare("touch good; echo $RANDOM$RANDOM > n", tasks=3, worker_usd=2, usd_per_day=7)
+        code, out = self.factory("run")  # unknown cost counts as the full cap: 2 + 2, and 4.50 is kept
         self.assertEqual(code, 1)
         self.assertIn("spending cap", out)
         self.assertEqual(len(self.history()), 2)
@@ -280,7 +281,9 @@ class FactoryTest(unittest.TestCase):
     def test_missing_or_extreme_caps_are_refused(self):
         for bad in ({"tries": 100}, {"usd_per_day": None}, {"worker_minutes": 0},
                     {"total_tries": True}, {"worker": ["true"]}, {"review": "never"},
-                    {"worker": ["no-such-program", "{usd}"]}):
+                    {"worker": ["no-such-program", "{usd}", "{model}"]},
+                    {"worker": ["true", "{usd}"]}, {"budget": "huge"}, {"usd_per_day": 4},
+                    {"security_review": "no"}, {"retry_model": ""}):
             with self.subTest(bad):
                 self.setUp()
                 self.prepare("touch good", settings=bad)
@@ -288,6 +291,87 @@ class FactoryTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("config.json", out)
                 self.assertFalse((self.app / ".factory/history.jsonl").exists())
+
+    def test_budgets_choose_models_and_reviews(self):
+        models = {"lean": ("sonnet", "sonnet", "sonnet", None, "sonnet", 1),
+                  "standard": ("sonnet", "opus", "sonnet", None, "opus", 1),
+                  "strict": ("sonnet", "opus", "opus", "opus", "opus", 2)}
+        for budget, (first, retry, risky, review, final, parts) in models.items():
+            with self.subTest(budget):
+                self.setUp()
+                seen = self.base / "seen"
+                self.prepare(f'echo "worker $1" >> {seen}; date >> n; echo $RANDOM >> n; '
+                             f'test -f {self.base}/tried && touch good; touch {self.base}/tried',
+                             review=f'echo "reviewer $1" >> {seen}; echo PASS',
+                             tasks=2, budget=budget)
+                task = self.app / "tasks/002-t.md"
+                task.write_text(task.read_text() + "\nReview: yes\n")
+                self.sh("git", "commit", "-qam", "risky")
+                code, out = self.factory("run")
+                self.assertEqual(code, 0, out)
+                expected = [f"worker {first}", f"worker {retry}"]
+                expected += [f"reviewer {review}"] if review else []
+                expected += [f"worker {risky}", f"reviewer {review or 'sonnet'}"]
+                self.assertEqual(seen.read_text().splitlines(), expected)
+                seen.unlink()
+                self.assertEqual(self.factory("final-review")[0], 0)
+                self.assertEqual(seen.read_text().splitlines(), [f"reviewer {final}"] * parts)
+
+    def test_security_review_can_fail_the_final_review(self):
+        self.prepare("touch good", budget="strict", review=
+                     "if grep -q '^# Security reviewer'; then echo FAIL; echo hole; else echo PASS; fi")
+        self.assertEqual(self.factory("run")[0], 0)
+        code, out = self.factory("final-review")
+        self.assertEqual(code, 1)
+        self.assertIn("hole", (self.app / ".factory/final-review.md").read_text())
+
+    def test_money_is_kept_for_the_final_review(self):
+        for budget in ("lean", "standard", "strict"):
+            with self.subTest(budget):
+                self.setUp()
+                config = json.loads((self.app / "factory/config.json").read_text())
+                self.prepare("touch good; echo $RANDOM$RANDOM >> n", review="echo PASS", tasks=9,
+                             budget=budget, tasks_per_run=9,
+                             usd_per_day=config["budgets"][budget]["usd_per_day"])
+                code, out = self.factory("run")
+                self.assertIn("kept for the final review", out)
+                spent = sum(json.loads(x)["usd"] for x in
+                            (self.app / ".factory/spending.jsonl").read_text().splitlines())
+                level = config["budgets"][budget]
+                final = level["final_review_usd"] * (2 if level["security_review"] else 1)
+                self.assertLessEqual(spent + final, level["usd_per_day"])
+
+    def test_estimate(self):
+        cost = json.dumps({"total_cost_usd": 0.25, "result": "ok"})
+        self.prepare(f"touch good; echo $RANDOM$RANDOM > n; echo '{cost}'", tasks=3, budget="lean")
+        self.assertIn("3 x $0.41 per task (a first guess) + $0.19 final review = about $1.42",
+                      self.factory("estimate")[1])
+        self.factory("run", "001")
+        self.assertIn("2 x $0.25 per task (based on 1 finished here)", self.factory("estimate")[1])
+        self.assertIn("$0.25", self.factory("status")[1])
+
+    def test_keys_are_refused_without_showing_them(self):
+        key = "ghp_" + "a1B2" * 9
+        self.prepare(f"cat > /dev/null; touch good; echo 'x = {key}' > app.js; echo A=1 > .env.local")
+        code, out = self.factory("run")
+        self.assertEqual(code, 1)
+        self.assertIn("app.js line 1", out)
+        self.assertIn(".env.local", out)
+        self.assertNotIn(key, out)
+        self.assertFalse((self.app / "good").exists())
+
+    def test_possible_password_is_reviewed(self):
+        self.prepare("""touch good; echo 'const password = "hunter2hunter2"' > app.js""",
+                     review="echo FAIL", tries=1)
+        self.assertIn("app.js may hold a password", self.factory("run")[1])
+
+    def test_ordinary_files_are_not_mistaken_for_secrets(self):
+        self.prepare("""touch good .env.example; echo '"integrity": "sha512-AKIAabc+/=="' > a.json
+                     echo 'const label = "Password must have 12 characters"' > app.js""",
+                     review="echo FAIL", review_paths=[])
+        code, out = self.factory("run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.reviewed(), [])
 
     def test_bad_task_is_refused(self):
         self.prepare("touch good")

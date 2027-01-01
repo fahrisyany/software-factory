@@ -4,6 +4,7 @@
   python3 factory/factory.py run 001     run one task (stage 1)
   python3 factory/factory.py run         run the next tasks in order (stage 2)
   python3 factory/factory.py final-review     review the whole app once every task is done
+  python3 factory/factory.py estimate   what the tasks left will probably cost
   python3 factory/factory.py status      show every task, its time and its tries
 
 It never pushes. Work that doesn't pass is kept on its own git branch.
@@ -33,6 +34,14 @@ TEST_FILE = re.compile(r"(^|/)(tests?|e2e|__tests__)/|\.(test|spec)\.|(^|/)test_
 SKIPS = re.compile(r"\.(only|skip|todo|fixme|failing)\b|\b(only|skip|todo)\s*:"
                    r"|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\("
                    r"|@(pytest\.mark|unittest)\.\w|@skip|pytest\.skip|skipTest|\.Skip\w*\(", re.I)
+# Well-known kinds of keys. These are always refused.
+SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(AKIA|ASIA)[0-9A-Z]{16}\b"
+                    r"|\bsk-[\w-]{32,}|\b[rs]k_live_\w{16,}|\bgh[pousr]_\w{36,}|\bgithub_pat_\w{22,}"
+                    r"|\bglpat-[\w-]{20,}|\bxox[abprs]-[\w-]{10,}|\bAIza[\w-]{35}|\bnpm_\w{36}\b")
+# Looks like a password written in the code. A reviewer decides.
+MAYBE_SECRET = re.compile(r"(passw(or)?d|secret|api_?key|access_?token|private_?key)\w*[\"']?"
+                          r"\s*[:=]\s*[\"'`][^\"'`\s]{12,}[\"'`]", re.I)
+ENV_FILE = re.compile(r"(^|/)\.env(?!\.(example|sample|template|test)$)(\.[^/]+)?$", re.I)
 MAX_DIFF = 200_000  # characters; a bigger change is too big to review well
 # The highest value config.json may set. Without one of these, the factory won't start.
 CEILINGS = {"worker_minutes": 30, "reviewer_minutes": 15, "check_minutes": 15,
@@ -46,7 +55,7 @@ class Stop(Exception):
 
 
 def git(*args, cwd=ROOT):
-    done = subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True)
+    done = subprocess.run(["git", *args], cwd=cwd, text=True, errors="replace", capture_output=True)
     if done.returncode:
         raise Stop(f"git {args[0]} failed: {(done.stderr or done.stdout).strip()}")
     return done.stdout.strip()
@@ -79,6 +88,11 @@ def load_history():
 
 def load_config():
     config = json.loads((ROOT / "factory/config.json").read_text())
+    level = config.get("budget")
+    if level not in config.get("budgets", {}):
+        raise Stop("config.json: budget must be one of: " + ", ".join(config.get("budgets", {})))
+    # A setting next to "budget" wins over the same setting inside the chosen budget.
+    config = {**config["budgets"][level], **config}
     for name, highest in CEILINGS.items():
         value = config.get(name)
         if type(value) not in (int, float) or not 0 < value <= highest:
@@ -89,10 +103,21 @@ def load_config():
     for name in ("worker", "reviewer"):
         if "{usd}" not in config.get(name, []):
             raise Stop(f"config.json: {name} needs a spending cap: --max-budget-usd {{usd}}")
+        if "{model}" not in config[name]:
+            raise Stop(f"config.json: {name} needs --model {{model}}, so the budget can set it.")
         if not shutil.which(config[name][0]):
             raise Stop(f"config.json: {name} uses '{config[name][0]}', which isn't installed.")
     if config.get("review") not in ("risky", "always"):
         raise Stop('config.json: review must be "risky" or "always".')
+    if type(config.get("security_review")) is not bool:
+        raise Stop("config.json: security_review must be true or false.")
+    for name in ("worker_model", "risky_worker_model", "retry_model", "reviewer_model",
+                 "final_model", "guess_task_usd", "guess_final_usd"):
+        if not config.get(name):
+            raise Stop(f"config.json: {name} is missing.")
+    if needed("worker", config) > config["usd_per_day"]:
+        raise Stop(f"config.json: usd_per_day must be at least ${needed('worker', config):.2f}, "
+                   "enough for one worker, its review and the final review.")
     return config
 
 
@@ -101,17 +126,67 @@ def record_spending(usd):
         out.write(json.dumps({"day": time.strftime("%Y-%m-%d"), "usd": usd}) + "\n")
 
 
+def spent_ever():
+    return sum(entry["usd"] for entry in read_lines(SPENDING))
+
+
 def spent_today():
     return sum(e["usd"] for e in read_lines(SPENDING) if e["day"] == time.strftime("%Y-%m-%d"))
 
 
+def final_reserve(config):
+    """What the final review may cost. It's kept aside, so the app never ends up unreviewed."""
+    return config["final_review_usd"] * (2 if config["security_review"] else 1)
+
+
+def needed(kind, config):
+    """What must be left today before this kind of agent may start."""
+    if kind == "final_review":
+        return final_reserve(config)
+    review_after = config["reviewer_usd"] if kind == "worker" else 0
+    return config[f"{kind}_usd"] + review_after + final_reserve(config)
+
+
 def over_budget(kind, config):
-    """Why the next worker or reviewer can't start today, or an empty string."""
-    if spent_today() + config[f"{kind}_usd"] <= config["usd_per_day"]:
+    """Why the next agent can't start today, or an empty string."""
+    if spent_today() + needed(kind, config) <= config["usd_per_day"]:
         return ""
-    return (f"Today's spending cap would be passed: ${spent_today():.2f} of "
-            f"${config['usd_per_day']:.2f} used, and a {kind.replace('_', ' ')} may use up to "
-            f"${config[f'{kind}_usd']:.2f}.")
+    return (f"Today's spending cap is too close: ${spent_today():.2f} of "
+            f"${config['usd_per_day']:.2f} used, and the next {kind.replace('_', ' ')} needs "
+            f"${needed(kind, config):.2f} free, including what is kept for the final review. "
+            "Continue tomorrow, or change the budget in factory/config.json.")
+
+
+def estimate(config, count):
+    """What the next tasks will probably cost, as text."""
+    past = [entry for entry in load_history() if "usd" in entry]
+    done = sum(entry["result"] == "done" for entry in past)
+    each, source = config["guess_task_usd"], "a first guess"
+    if done:
+        each = sum(entry["usd"] for entry in past) / done
+        source = f"based on {done} finished here"
+    final = config["guess_final_usd"]
+    total = count * each + final
+    left = config["usd_per_day"] - spent_today()
+    text = (f"Estimate, {config['budget']} budget: {count} x ${each:.2f} per task ({source}) "
+            f"+ ${final:.2f} final review = about ${total:.2f}. Left today: ${left:.2f}.")
+    if total > left:
+        text += "\nThat probably won't fit today. The factory stops in time; continue tomorrow."
+    return text
+
+
+def find_secrets(folder, names):
+    """Files that hold a password or key. Never shows the secret itself."""
+    found = []
+    for name in names:
+        path = folder / name
+        if ENV_FILE.search(name):
+            found.append(f"{name} (settings files with real values don't belong in git)")
+        elif path.is_file() and not path.is_symlink() and path.stat().st_size < 2_000_000:
+            for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+                if SECRET.search(line):
+                    found.append(f"{name} line {number}")
+    return found
 
 
 def latest_results():
@@ -144,7 +219,7 @@ def tail(log, lines=60):
     return "\n".join(log.read_text(errors="replace").splitlines()[-lines:])
 
 
-def run_agent(kind, work, log, prompt, config):
+def run_agent(kind, work, log, prompt, config, model):
     """Run a worker or reviewer under its caps. Returns (exit code, what it said, outage).
 
     An outage is Claude failing to run, such as a usage limit or a lost connection.
@@ -152,7 +227,9 @@ def run_agent(kind, work, log, prompt, config):
     """
     cap = config[f"{kind}_usd"]
     record_spending(cap)  # count the whole cap first, in case this is interrupted
-    argv = [str(cap) if part == "{usd}" else part for part in config["worker" if kind == "worker" else "reviewer"]]
+    values = {"{usd}": str(cap), "{model}": model}
+    command = config["worker" if kind == "worker" else "reviewer"]
+    argv = [values.get(part, part) for part in command]
     code = run_limited(argv, work, config[f"{kind}_minutes"], log, prompt)
     said = log.read_text(errors="replace")
     outage = code not in (None, 0)
@@ -206,12 +283,16 @@ def run_checks(copy, log, config):
             + tail(log).replace(str(copy), "."))
 
 
+def asks_for_review(task):
+    return bool(re.search(r"^Review: *yes\b", task["text"], re.M | re.I))
+
+
 def review_reasons(task, changed, work, base, config):
     """Why this change needs a review. An empty list means it doesn't."""
     reasons = []
     if config["review"] == "always":
         reasons.append("every task is reviewed")
-    if re.search(r"^Review: *yes\b", task["text"], re.M | re.I):
+    if asks_for_review(task):
         reasons.append("the task asks for it")
     for name in changed:
         if any(fnmatch.fnmatch(name.lower(), p) or fnmatch.fnmatch(name.lower(), "*/" + p)
@@ -226,6 +307,9 @@ def review_reasons(task, changed, work, base, config):
                         f":(literal){name}", cwd=work).splitlines()
             if any(SKIPS.search(x) for x in lines if x.startswith("+") and not x.startswith("+++")):
                 reasons.append(f"{name} may switch tests off")
+        path = work / name
+        if path.is_file() and MAYBE_SECRET.search(path.read_text(errors="replace")):
+            reasons.append(f"{name} may hold a password or key")
     return reasons
 
 
@@ -243,7 +327,7 @@ def review(task, reasons, name, work, base, config):
               + "\n\n# Why this needs a review\n\n- " + "\n- ".join(reasons)
               + "\n\n# The task\n\n" + task["text"] + "\n\n# The change\n\n" + diff)
     code, said, outage = run_agent("reviewer", work, DATA / "logs" / f"{name}.review.log",
-                                   prompt, config)
+                                   prompt, config, config["reviewer_model"])
     if outage:
         return "paused", said[-1500:]
     if code is None:
@@ -255,7 +339,7 @@ def review(task, reasons, name, work, base, config):
     return "passed", ""
 
 
-def attempt(task, number, work, base, config, feedback):
+def attempt(task, number, work, base, config, feedback, model):
     """One try. Returns (result, explanation): passed, failed (may retry),
     ask (needs the user) or paused (an outage, which doesn't count)."""
     log = DATA / "logs" / f"{work.name}-try{number}.log"
@@ -263,8 +347,8 @@ def attempt(task, number, work, base, config, feedback):
     if feedback:
         prompt += ("\n\n# Your last try failed\n\nYour earlier changes are still in this "
                    "folder. Fix the cause:\n\n" + feedback)
-    print(f"  try {number}: worker running (log: {log})", flush=True)
-    code, said, outage = run_agent("worker", work, log, prompt, config)
+    print(f"  try {number}: {model} worker running (log: {log})", flush=True)
+    code, said, outage = run_agent("worker", work, log, prompt, config, model)
     if outage:
         return "paused", said[-1500:]
 
@@ -290,7 +374,11 @@ def attempt(task, number, work, base, config, feedback):
     print("  checks running", flush=True)
     staged = git("commit-tree", git("write-tree", cwd=work), "-p", base, "-m", "To check")
     with clean_copy(log.stem, staged) as copy:
-        problem = run_checks(copy, log.with_suffix(".checks.log"), config)
+        secrets = find_secrets(copy, changed)
+        problem = "" if secrets else run_checks(copy, log.with_suffix(".checks.log"), config)
+    if secrets:
+        return "failed", ("Remove these passwords or keys. In tests, use a fake value that doesn't "
+                          "look like a real key: " + ", ".join(secrets))
     if problem:
         return "failed", problem
 
@@ -309,7 +397,7 @@ def run_task(task, config):
                    "Replace it with smaller, clearer tasks.")
     if over_budget("worker", config):
         raise Stop(over_budget("worker", config))
-    started = time.time()
+    started, spent_before = time.time(), spent_ever()
     base = git("rev-parse", "HEAD")
     name = f"{task['number']}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     branch = f"factory/{name}"
@@ -324,7 +412,12 @@ def run_task(task, config):
                 result, why = "ask", why + "\n" + over_budget("worker", config)
                 break
             tries += 1
-            result, why = attempt(task, tries, work, base, config, why)
+            model = config["worker_model"]
+            if asks_for_review(task):
+                model = config["risky_worker_model"]
+            if used + tries > 1:
+                model = config["retry_model"]
+            result, why = attempt(task, tries, work, base, config, why, model)
             if result == "failed":
                 print("  failed: " + why.splitlines()[0], flush=True)
     except KeyboardInterrupt:
@@ -352,7 +445,9 @@ def run_task(task, config):
 
     state = {"passed": "done", "paused": "paused"}.get(result, "needs you")
     entry = {"task": task["number"], "result": state,
-             "tries": tries, "seconds": round(time.time() - started), "branch": branch,
+             "tries": tries, "seconds": round(time.time() - started),
+             "usd": round(spent_ever() - spent_before, 4), "budget": config["budget"],
+             "branch": branch,
              "why": why, "finished": time.strftime("%Y-%m-%d %H:%M")}
     with open(HISTORY, "a") as out:
         out.write(json.dumps(entry) + "\n")
@@ -403,26 +498,41 @@ def final_review():
 
     name = f"final-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     log = DATA / "logs" / f"{name}.log"
+    parts = [("Final review", "final-reviewer.md")]
+    if config["security_review"]:
+        parts.append(("Security review", "security-reviewer.md"))
+    answers, unclear = [], []
     with clean_copy(name, head) as copy:
         print("Checks running", flush=True)
         problem = run_checks(copy, log.with_suffix(".checks.log"), config)
+        secrets = find_secrets(copy, git("ls-files", "-z", cwd=copy).split("\0"))
+        if secrets:
+            problem = "Passwords or keys found: " + ", ".join(secrets)
         if problem:
             raise Stop("No review yet. " + problem)
-        print(f"Final review running (log: {log})", flush=True)
-        prompt = ((ROOT / "factory/final-reviewer.md").read_text() + "\n\n# The tasks\n\n"
-                  + "\n\n".join(task["text"] for task in tasks.values()))
-        code, said, outage = run_agent("final_review", copy, log, prompt, config)
-    if outage:
-        raise Stop(f"Claude couldn't run, so this doesn't count. Try again later:\n{said[-1500:]}")
+        for title, instructions in parts:
+            part_log = log.with_name(f"{name}-{title.split()[0].lower()}.log")
+            print(f"{title} running (log: {part_log})", flush=True)
+            prompt = ((ROOT / "factory" / instructions).read_text() + "\n\n# The tasks\n\n"
+                      + "\n\n".join(task["text"] for task in tasks.values()))
+            code, said, outage = run_agent("final_review", copy, part_log, prompt, config,
+                                           config["final_model"])
+            if outage:
+                raise Stop("Claude couldn't run, so this doesn't count. Try again later:\n"
+                           + said[-1500:])
+            if code is None:
+                said = f"Passed the {config['final_review_minutes']}-minute limit."
+            if code != 0 or verdict(said) is None:
+                unclear.append(title)
+            answers.append((title, said))
     with open(FINAL_REVIEWS, "a") as out:
         out.write(json.dumps({"day": today, "commit": head}) + "\n")
-    if code is None:
-        raise Stop(f"The reviewer passed the {config['final_review_minutes']}-minute limit.")
-    (DATA / "final-review.md").write_text(f"{said}\n\nReviewed version: {head[:8]}\n")
-    print(said)
-    if code or verdict(said) is None:
-        raise Stop("The reviewer gave no clear PASS or FAIL. Read its answer above.")
-    return verdict(said) == "PASS"
+    report = "\n\n".join(f"# {title}\n\n{said}" for title, said in answers)
+    (DATA / "final-review.md").write_text(f"{report}\n\nReviewed version: {head[:8]}\n")
+    print(report)
+    if unclear:
+        raise Stop("No clear PASS or FAIL from: " + ", ".join(unclear))
+    return all(verdict(said) == "PASS" for _, said in answers)
 
 
 def run(only):
@@ -434,12 +544,14 @@ def run(only):
             raise Stop(f"There is no task {only}.")
         if results.get(only, {}).get("result") == "done":
             raise Stop(f"Task {only} is already done. Write a new task for more changes.")
+        print(estimate(config, 1), flush=True)
         return run_task(tasks[only], config)
 
     todo = [n for n in tasks if results.get(n, {}).get("result") != "done"]
     if not todo:
         print("Every task is done. Next: python3 factory/factory.py final-review")
         return True
+    print(estimate(config, len(todo)), flush=True)
     for number in todo[:config["tasks_per_run"]]:
         if results.get(number, {}).get("result") == "needs you":
             raise Stop(f"Task {number} needs you. Fix the cause, then: "
@@ -452,18 +564,28 @@ def run(only):
     return True
 
 
+def show_estimate():
+    config = load_config()
+    results = latest_results()
+    todo = [n for n in load_tasks() if results.get(n, {}).get("result") != "done"]
+    print(estimate(config, len(todo)))
+    return True
+
+
 def status():
+    config = load_config()
     runs = load_history()
     results = latest_results()
-    print(f"{'Task':<6}{'State':<11}{'Time':>7}{'Tries':>7}{'Needed you':>12}  Title")
+    print(f"{'Task':<6}{'State':<11}{'Time':>7}{'Tries':>7}{'Cost':>8}{'Needed you':>12}  Title")
     for number, task in load_tasks().items():
         mine = [r for r in runs if r["task"] == number]
         minutes = sum(r["seconds"] for r in mine) / 60
         state = results.get(number, {}).get("result", "todo")
         needed = sum(r["result"] == "needs you" for r in mine)
         print(f"{number:<6}{state:<11}{minutes:>6.1f}m{sum(r['tries'] for r in mine):>7}"
+              f"{'$' + format(sum(r.get('usd', 0) for r in mine), '.2f'):>8}"
               f"{needed:>12}  {task['title']}")
-    print(f"\nSpent today: ${spent_today():.2f} of ${load_config()['usd_per_day']:.2f} "
+    print(f"\nSpent today: ${spent_today():.2f} of ${config['usd_per_day']:.2f}, {config['budget']} budget "
           "(at API prices; a Claude plan counts it against your usage limits instead)")
     for number, entry in results.items():
         if entry["result"] != "done":
@@ -478,6 +600,8 @@ def main():
     try:
         if args == ["status"]:
             ok = status()
+        elif args == ["estimate"]:
+            ok = show_estimate()
         elif args == ["final-review"]:
             ok = final_review()
         elif args[:1] == ["run"] and len(args) <= 2:
